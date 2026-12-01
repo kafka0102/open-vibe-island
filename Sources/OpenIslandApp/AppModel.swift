@@ -144,6 +144,11 @@ final class AppModel {
     var grokHookStatus: GrokHookInstallationStatus? { hooks.grokHookStatus }
     var grokHookStatusTitle: String { hooks.grokHookStatusTitle }
     var grokHookStatusSummary: String { hooks.grokHookStatusSummary }
+    var antigravityHooksInstalled: Bool { hooks.antigravityHooksInstalled }
+    var isAntigravityHookSetupBusy: Bool { hooks.isAntigravityHookSetupBusy }
+    var antigravityHookStatus: AntigravityHookInstallationStatus? { hooks.antigravityHookStatus }
+    var antigravityHookStatusTitle: String { hooks.antigravityHookStatusTitle }
+    var antigravityHookStatusSummary: String { hooks.antigravityHookStatusSummary }
     var piExtensionInstalled: Bool { hooks.piExtensionInstalled }
     var ohMyPiExtensionInstalled: Bool { hooks.ohMyPiExtensionInstalled }
     var isPiSetupBusy: Bool { hooks.isPiSetupBusy }
@@ -177,6 +182,7 @@ final class AppModel {
             || hooks.geminiHooksInstalled
             || hooks.kimiHooksInstalled
             || hooks.grokHooksInstalled
+            || hooks.antigravityHooksInstalled
             || hooks.piExtensionInstalled
             || hooks.ohMyPiExtensionInstalled
     }
@@ -212,6 +218,9 @@ final class AppModel {
     func refreshGrokHookStatus() { hooks.refreshGrokHookStatus() }
     func installGrokHooks() { hooks.installGrokHooks() }
     func uninstallGrokHooks() { hooks.uninstallGrokHooks() }
+    func refreshAntigravityHookStatus() { hooks.refreshAntigravityHookStatus() }
+    func installAntigravityHooks() { hooks.installAntigravityHooks() }
+    func uninstallAntigravityHooks() { hooks.uninstallAntigravityHooks() }
     func refreshPiExtensionStatuses() { hooks.refreshPiExtensionStatuses() }
     func installPiExtension() { hooks.installPiExtension() }
     func uninstallPiExtension() { hooks.uninstallPiExtension() }
@@ -1129,6 +1138,7 @@ final class AppModel {
             hooks.refreshPiExtensionStatuses()
             hooks.refreshCursorHookStatus()
             hooks.refreshGrokHookStatus()
+            hooks.refreshAntigravityHookStatus()
             hooks.refreshClaudeUsageState()
             hooks.startClaudeUsageMonitoringIfNeeded()
             if showCodexUsage {
@@ -1587,6 +1597,7 @@ final class AppModel {
                 case let .cursorSessionMetadataUpdated(p): return p.sessionID
                 case let .piSessionMetadataUpdated(p): return p.sessionID
                 case let .grokSessionMetadataUpdated(p): return p.sessionID
+                case let .antigravitySessionMetadataUpdated(p): return p.sessionID
                 case let .sessionHeartbeat(p): return p.sessionID
                 case let .actionableStateResolved(p): return p.sessionID
                 }
@@ -1721,6 +1732,7 @@ final class AppModel {
             if self.hooks.shouldAutoInstall(.gemini) { self.installGeminiHooks() }
             if self.hooks.shouldAutoInstall(.kimi) { self.installKimiHooks() }
             if self.hooks.shouldAutoInstall(.grok) { self.installGrokHooks() }
+            if self.hooks.shouldAutoInstall(.antigravity) { self.installAntigravityHooks() }
             if self.hooks.shouldAutoInstall(.claudeUsageBridge) { self.installClaudeUsageBridge() }
 
             // Run health checks after install to detect stale paths, conflicts, etc.
@@ -1885,6 +1897,11 @@ final class AppModel {
                 return "Grok is running \(currentTool)."
             }
             return payload.grokMetadata.lastAssistantMessage ?? "Grok session metadata updated."
+        case let .antigravitySessionMetadataUpdated(payload):
+            if let currentTool = payload.antigravityMetadata.currentTool {
+                return "Antigravity is running \(currentTool)."
+            }
+            return payload.antigravityMetadata.lastAssistantMessage ?? "Antigravity session metadata updated."
         case let .sessionHeartbeat(payload):
             return "Heartbeat received for session \(payload.sessionID)."
         case let .actionableStateResolved(payload):

@@ -386,6 +386,8 @@ final class ProcessMonitoringCoordinator {
             payload.sessionID
         case let .grokSessionMetadataUpdated(payload):
             payload.sessionID
+        case let .antigravitySessionMetadataUpdated(payload):
+            payload.sessionID
         case let .sessionHeartbeat(payload):
             payload.sessionID
         case let .actionableStateResolved(payload):
@@ -565,6 +567,55 @@ final class ProcessMonitoringCoordinator {
 
         if hasUnmatchedGrokProcess || (!grokProcesses.isEmpty && claimedGrokSessionIDs.isEmpty) {
             for session in trackedGrokSessions where !claimedGrokSessionIDs.contains(session.id) {
+                aliveIDs.insert(session.id)
+            }
+        }
+
+        // Antigravity (`agy` CLI) sessions: prefer exact session ID matching
+        // recovered from `lsof` (presence lock / conversation DB) so closing
+        // one `agy` tab in a shared workspace evicts only that session.
+        // Fall back to unique TTY / CWD matching (and conservative keep-alive
+        // when ambiguous) only for `agy` processes whose session ID could not
+        // be recovered. Explicit ended sessions are never kept alive.
+        let antigravityProcesses = activeProcesses.filter { $0.tool == .antigravity }
+        let trackedAntigravitySessions = sessions.filter {
+            $0.tool == .antigravity && !$0.isDemoSession && !$0.isSessionEnded
+        }
+        var claimedAntigravitySessionIDs: Set<String> = []
+
+        // Pass 1: exact session ID match.
+        for process in antigravityProcesses {
+            guard let processSessionID = process.sessionID,
+                  let matched = trackedAntigravitySessions.first(where: {
+                      !claimedAntigravitySessionIDs.contains($0.id)
+                          && $0.id.lowercased() == processSessionID.lowercased()
+                  }) else {
+                continue
+            }
+            aliveIDs.insert(matched.id)
+            claimedAntigravitySessionIDs.insert(matched.id)
+        }
+
+        // Pass 2: fallback matching for `agy` processes without a recovered session ID.
+        var hasUnmatchedAntigravityProcess = false
+        for process in antigravityProcesses where process.sessionID == nil {
+            switch uniqueTrackedGrokSession(
+                for: process,
+                sessions: trackedAntigravitySessions,
+                claimedSessionIDs: claimedAntigravitySessionIDs
+            ) {
+            case .matched(let matched):
+                aliveIDs.insert(matched.id)
+                claimedAntigravitySessionIDs.insert(matched.id)
+            case .ambiguous:
+                hasUnmatchedAntigravityProcess = true
+            case .rejectedConflict:
+                break
+            }
+        }
+
+        if hasUnmatchedAntigravityProcess {
+            for session in trackedAntigravitySessions where !claimedAntigravitySessionIDs.contains(session.id) {
                 aliveIDs.insert(session.id)
             }
         }
@@ -1597,6 +1648,8 @@ final class ProcessMonitoringCoordinator {
             return "Pi \(session.id.prefix(8))"
         case .ohMyPi:
             return "Oh My Pi \(session.id.prefix(8))"
+        case .antigravity:
+            return "Antigravity \(session.id.prefix(8))"
         }
     }
 }

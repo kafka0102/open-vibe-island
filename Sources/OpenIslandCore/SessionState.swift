@@ -74,7 +74,8 @@ public struct SessionState: Equatable, Sendable {
                 openCodeMetadata: payload.openCodeMetadata?.isEmpty == true ? nil : payload.openCodeMetadata,
                 cursorMetadata: payload.cursorMetadata?.isEmpty == true ? nil : payload.cursorMetadata,
                 piMetadata: payload.piMetadata?.isEmpty == true ? nil : payload.piMetadata,
-                grokMetadata: payload.grokMetadata?.isEmpty == true ? nil : payload.grokMetadata
+                grokMetadata: payload.grokMetadata?.isEmpty == true ? nil : payload.grokMetadata,
+                antigravityMetadata: payload.antigravityMetadata?.isEmpty == true ? nil : payload.antigravityMetadata
             )
             session.isRemote = payload.isRemote
             session.isHookManaged = payload.origin == .live
@@ -230,6 +231,15 @@ public struct SessionState: Equatable, Sendable {
                 session.grokMetadata = payload.grokMetadata
             }
             Self.adoptGrokIdentity(on: &session)
+            session.updatedAt = payload.timestamp
+            upsert(session)
+
+        case let .antigravitySessionMetadataUpdated(payload):
+            guard var session = sessionsByID[payload.sessionID] else {
+                return
+            }
+
+            session.antigravityMetadata = payload.antigravityMetadata.isEmpty ? nil : payload.antigravityMetadata
             session.updatedAt = payload.timestamp
             upsert(session)
 

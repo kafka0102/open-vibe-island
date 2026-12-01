@@ -28,6 +28,7 @@ public enum AgentIdentifier: String, Codable, Sendable, CaseIterable {
     case gemini
     case kimi
     case grok
+    case antigravity
     case pi
     case ohMyPi
     case claudeUsageBridge

@@ -50,7 +50,7 @@ Think of it as an open-source [Vibe Island](https://vibeisland.app/) — **free,
 
 ## Supported Agents & Terminals
 
-**13 agents**: Claude Code, Codex, Cursor, Gemini CLI, Grok Build, Kimi CLI, OpenCode, Pi, Oh My Pi, Qoder, Qwen Code, Factory, CodeBuddy
+**14 agents**: Claude Code, Codex, Cursor, Gemini CLI, Grok Build, Antigravity (`agy`), Kimi CLI, OpenCode, Pi, Oh My Pi, Qoder, Qwen Code, Factory, CodeBuddy
 
 **15+ terminals & IDEs**: Terminal.app, Ghostty, iTerm2, WezTerm, Zellij, tmux, cmux, Kaku, VS Code, Cursor, Windsurf, Trae, Zed, JetBrains IDEs (IDEA, WebStorm, PyCharm, GoLand, CLion, RubyMine, PhpStorm, Rider, RustRover)
 
@@ -74,6 +74,7 @@ Think of it as an open-source [Vibe Island](https://vibeisland.app/) — **free,
 | **Gemini CLI** | Supported | Hook integration via `~/.gemini/settings.json`, session tracking, fire-and-forget events |
 | **Kimi CLI** | Supported | Hook integration via `~/.kimi/config.toml` `[[hooks]]`, session tracking, permission flow (reuses Claude payload) |
 | **Grok Build** | Supported | Hook integration via `~/.grok/hooks/open-island.json`, session tracking, terminal jump-back, fire-and-forget events (no permission round-trip yet; camelCase payload) |
+| **Antigravity (`agy`)** | Supported | Hook integration via the `"open-island"` entry in `~/.gemini/config/hooks.json` (5 non-blocking events, CLI-only surface filtering, `Stop` transcript reply extraction, `lsof` UUID liveness) |
 | **Pi** | Supported | TypeScript extension at `~/.pi/agent/extensions/open-island.ts`; session, prompt, tool, completion, process-discovery, persistence, and terminal jump tracking |
 | **Oh My Pi (OMP)** | Supported | TypeScript extension at `~/.omp/agent/extensions/open-island.ts`; the same lifecycle coverage adapted to OMP event aliases |
 
@@ -290,6 +291,14 @@ Developers who already live in the terminal and want a better way to work with c
   swift run OpenIslandSetup installGrok    # write ~/.grok/hooks/open-island.json
   swift run OpenIslandSetup statusGrok     # report whether managed hooks are present
   swift run OpenIslandSetup uninstallGrok  # remove managed open-island.json + manifest
+  ```
+
+- **Antigravity (`agy` CLI)** — Hook-based integration via the managed `"open-island"` key in `~/.gemini/config/hooks.json`, preserving all other user-authored top-level hooks. Registers 5 non-blocking events (`SessionStart`, `PreInvocation`, `PostInvocation`, `PostToolUse` with `matcher: "*"`, `Stop`) using `--source antigravity` (fail-open `{}` stdout). Runtime filtering accepts only `agy` CLI sessions (`transcriptPath` containing `/antigravity-cli/`, or omitted/non-Antigravity path) and ignores desktop/IDE events cleanly. Extracts the latest current-turn assistant reply from `transcriptPath` on `Stop` and tracks per-tab liveness by recovering the session UUID from `lsof` (`presence/<uuid>.lock` with `conversations/<uuid>.db` fallback). Manage installation from **Settings → Setup → Antigravity (agy)**, or via CLI:
+
+  ```sh
+  swift run OpenIslandSetup installAntigravity    # write "open-island" entry into ~/.gemini/config/hooks.json
+  swift run OpenIslandSetup statusAntigravity     # report managed hook presence and stale binary state
+  swift run OpenIslandSetup uninstallAntigravity  # remove "open-island" entry + manifest, preserving other hooks
   ```
 
 ### Terminal Support

@@ -233,6 +233,17 @@ struct ActiveAgentProcessDiscovery {
                 continue
             }
 
+            if isAntigravityProcess(command: process.command) {
+                let snapshot = antigravitySnapshot(for: process, processesByPID: processesByPID)
+                let claimKey = "antigravity:\(snapshot.sessionID ?? process.pid)"
+                guard claimedKeys.insert(claimKey).inserted else {
+                    continue
+                }
+
+                snapshots.append(snapshot)
+                continue
+            }
+
             if let piAgent = piAgentVariant(command: process.command) {
                 let claimKey = "\(piAgent.rawValue):\(process.pid)"
                 guard claimedKeys.insert(claimKey).inserted else {
@@ -456,6 +467,65 @@ struct ActiveAgentProcessDiscovery {
         }
 
         return results
+    }
+
+    private func antigravitySnapshot(
+        for process: RunningProcess,
+        processesByPID: [String: RunningProcess]
+    ) -> ProcessSnapshot {
+        let lsofOutput = lsofOutput(pid: process.pid)
+        let workingDirectory = lsofOutput.flatMap(workingDirectory(from:))
+        let sessionID = lsofOutput.flatMap(antigravitySessionID(in:))
+
+        var snapshot = ProcessSnapshot(
+            tool: .antigravity,
+            sessionID: sessionID,
+            workingDirectory: workingDirectory,
+            terminalTTY: process.terminalTTY,
+            terminalApp: terminalApp(for: process, processesByPID: processesByPID)
+        )
+
+        if snapshot.terminalApp == nil, let agentTTY = process.terminalTTY {
+            if let (tmuxTarget, hostTerminalApp, socketPath) = resolveTmuxInfo(
+                agentTTY: agentTTY,
+                processes: processesByPID.values.map { $0 },
+                processesByPID: processesByPID
+            ) {
+                snapshot.terminalApp = hostTerminalApp
+                snapshot.tmuxTarget = tmuxTarget
+                snapshot.tmuxSocketPath = socketPath
+            }
+        }
+
+        return snapshot
+    }
+
+    private func antigravitySessionID(in lsofOutput: String) -> String? {
+        var conversationFallback: String?
+
+        for line in lsofOutput.split(whereSeparator: \.isNewline) {
+            guard line.first == "n" else {
+                continue
+            }
+
+            let value = String(line.dropFirst()).trimmingCharacters(in: .whitespacesAndNewlines)
+            let fileName = URL(fileURLWithPath: value).lastPathComponent
+
+            if value.contains("/.gemini/antigravity-cli/presence/"),
+               value.hasSuffix(".lock"),
+               let sessionID = firstUUID(in: fileName) {
+                return sessionID
+            }
+
+            if conversationFallback == nil,
+               value.contains("/.gemini/antigravity-cli/conversations/"),
+               value.hasSuffix(".db"),
+               let sessionID = firstUUID(in: fileName) {
+                conversationFallback = sessionID
+            }
+        }
+
+        return conversationFallback
     }
 
     private func cursorConversationID(in lsofOutput: String) -> String? {
@@ -831,6 +901,22 @@ struct ActiveAgentProcessDiscovery {
         }
 
         return firstToken == "grok" || firstToken.hasSuffix("/grok")
+    }
+
+    /// Matches the Antigravity CLI (`agy`) entry-point without matching helper
+    /// binaries (`agy-helper`, `my-agy`) or arguments mentioning `agy`.
+    private func isAntigravityProcess(command: String) -> Bool {
+        let lowered = command.lowercased()
+        guard let firstToken = lowered.split(whereSeparator: \.isWhitespace).first.map(String.init) else {
+            return false
+        }
+
+        let binaryName = (firstToken as NSString).lastPathComponent
+        guard binaryName == "agy" else {
+            return false
+        }
+
+        return firstToken == "agy" || firstToken.hasSuffix("/agy")
     }
 
     private func piAgentVariant(command: String) -> PiAgentVariant? {
