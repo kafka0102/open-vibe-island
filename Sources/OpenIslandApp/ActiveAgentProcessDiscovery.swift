@@ -704,9 +704,12 @@ struct ActiveAgentProcessDiscovery {
         return nil
     }
 
+    private static let uuidRegex = try? NSRegularExpression(
+        pattern: #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"#
+    )
+
     private func firstUUID(in text: String) -> String? {
-        let pattern = #"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"#
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+        guard let regex = Self.uuidRegex else {
             return nil
         }
 

@@ -222,6 +222,8 @@ struct V6ClosedPill: View {
     /// width that fits just the glyph.
     var minWidth: CGFloat = 70
 
+    var isAnimationPaused: Bool = false
+
     var body: some View {
         switch layout {
         case .external: externalBody
@@ -262,7 +264,7 @@ struct V6ClosedPill: View {
                 .fill(V6Palette.ink)
 
             HStack(spacing: 0) {
-                UnifiedBars(mode: mode, size: 24)
+                UnifiedBars(mode: mode, size: 24, isAnimationPaused: isAnimationPaused)
                     .frame(width: glyphW, height: 24)
 
                 if let label {
@@ -299,7 +301,7 @@ struct V6ClosedPill: View {
                 .fill(V6Palette.ink)
 
             HStack(spacing: 0) {
-                UnifiedBars(mode: mode, size: 24)
+                UnifiedBars(mode: mode, size: 24, isAnimationPaused: isAnimationPaused)
                     .frame(width: 24, height: 24)
 
                 Spacer(minLength: 0)
@@ -342,6 +344,7 @@ struct IslandPreviewPill: View {
     let layout: V6ClosedLayout
     let physicalNotchWidth: CGFloat
     let now: Date
+    var isAnimationPaused: Bool = false
 
     var body: some View {
         V6ClosedPill(
@@ -349,7 +352,8 @@ struct IslandPreviewPill: View {
             label: label,
             rightSlot: rightSlot,
             layout: layout,
-            physicalNotchWidth: physicalNotchWidth
+            physicalNotchWidth: physicalNotchWidth,
+            isAnimationPaused: isAnimationPaused
         )
         .frame(maxWidth: .infinity, alignment: .center)
     }

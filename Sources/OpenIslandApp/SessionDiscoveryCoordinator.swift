@@ -410,10 +410,19 @@ final class SessionDiscoveryCoordinator {
     }
 
     @ObservationIgnored
+    var isCodexAppServerConnected: (() -> Bool)?
+
+    @ObservationIgnored
     private var lastCodexAppRescanDate: Date = .distantPast
 
     @ObservationIgnored
     private var lastCodexAppReconcileDate: Date = .distantPast
+
+    @ObservationIgnored
+    private var lastSyncedCodexRolloutTargets: [CodexRolloutWatchTarget] = []
+
+    @ObservationIgnored
+    private var archivedSessionReconcileTask: Task<Void, Never>?
 
     // MARK: - Rollout tracking
 
@@ -441,21 +450,35 @@ final class SessionDiscoveryCoordinator {
             )
         }
 
-        codexRolloutWatcher.sync(targets: targets)
+        guard targets != lastSyncedCodexRolloutTargets else {
+            return
+        }
+        lastSyncedCodexRolloutTargets = targets
+        codexRolloutWatcher.syncAsync(targets: targets)
     }
 
     private func reconcileStalledCodexAppSessionsIfNeeded() {
+        guard archivedSessionReconcileTask == nil else { return }
+
         let now = Date.now
         guard now.timeIntervalSince(lastCodexAppReconcileDate) >= 15 else { return }
         lastCodexAppReconcileDate = now
 
-        let archivedSessionIDs = CodexArchivedSessionIndex.archivedSessionIDs()
-        for event in CodexAppSessionReconciler.reconciliationEvents(
-            for: state.sessions,
-            archivedSessionIDs: archivedSessionIDs,
-            now: now
-        ) {
-            onAgentEvent?(event)
+        let sessions = state.sessions
+        archivedSessionReconcileTask = Task.detached(priority: .utility) { [weak self] in
+            let archivedSessionIDs = CodexArchivedSessionIndex.archivedSessionIDs()
+            let events = CodexAppSessionReconciler.reconciliationEvents(
+                for: sessions,
+                archivedSessionIDs: archivedSessionIDs,
+                now: now
+            )
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.archivedSessionReconcileTask = nil
+                for event in events {
+                    self.onAgentEvent?(event)
+                }
+            }
         }
     }
 
@@ -463,11 +486,12 @@ final class SessionDiscoveryCoordinator {
 
     /// Re-scan `~/.codex/sessions/` for rollout files not yet tracked.
     /// Called periodically when Codex.app is running as a fallback when
-    /// the app-server connection is unavailable.  Throttled to at most
-    /// once per 10 seconds.
+    /// the app-server connection is unavailable. Throttled to 60s when
+    /// app-server is connected and 10s when disconnected.
     func rediscoverCodexAppSessionsIfNeeded() {
         let now = Date.now
-        guard now.timeIntervalSince(lastCodexAppRescanDate) >= 10 else { return }
+        let rescanInterval: TimeInterval = isCodexAppServerConnected?() == true ? 60 : 10
+        guard now.timeIntervalSince(lastCodexAppRescanDate) >= rescanInterval else { return }
         lastCodexAppRescanDate = now
 
         let discovery = codexRolloutDiscovery

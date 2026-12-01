@@ -31,6 +31,7 @@ struct UnifiedBars: View {
     var size: CGFloat = 24
     /// Ink color for bars / tick. Defaults to the v6 paper ink.
     var tint: Color = Color(red: 0xf1 / 255.0, green: 0xea / 255.0, blue: 0xd9 / 255.0)
+    var isAnimationPaused: Bool = false
 
     private static let box: CGFloat = 24
     private static let barWidth: CGFloat = 2.5
@@ -44,22 +45,23 @@ struct UnifiedBars: View {
 
     @ViewBuilder
     var body: some View {
-        LayerRepresentable(mode: mode, tint: tint)
+        LayerRepresentable(mode: mode, tint: tint, isAnimationPaused: isAnimationPaused)
             .frame(width: size, height: size)
     }
 
     private struct LayerRepresentable: NSViewRepresentable {
         let mode: Mode
         let tint: Color
+        let isAnimationPaused: Bool
 
         func makeNSView(context: Context) -> LayerView {
             let view = LayerView()
-            view.update(mode: mode, tint: NSColor(tint))
+            view.update(mode: mode, tint: NSColor(tint), isAnimationPaused: isAnimationPaused)
             return view
         }
 
         func updateNSView(_ nsView: LayerView, context: Context) {
-            nsView.update(mode: mode, tint: NSColor(tint))
+            nsView.update(mode: mode, tint: NSColor(tint), isAnimationPaused: isAnimationPaused)
         }
     }
 
@@ -67,6 +69,8 @@ struct UnifiedBars: View {
         private let barLayers = [CAShapeLayer(), CAShapeLayer(), CAShapeLayer()]
         private var mode: Mode = .idle
         private var tintColor = NSColor.white
+        private var isAnimationPaused = false
+        private var hasConfiguredLayers = false
 
         override init(frame frameRect: NSRect) {
             super.init(frame: frameRect)
@@ -85,9 +89,17 @@ struct UnifiedBars: View {
             fatalError("init(coder:) has not been implemented")
         }
 
-        func update(mode: Mode, tint: NSColor) {
+        func update(mode: Mode, tint: NSColor, isAnimationPaused: Bool) {
+            guard !hasConfiguredLayers
+                || self.mode != mode
+                || !tintColor.isEqual(tint)
+                || self.isAnimationPaused != isAnimationPaused else {
+                return
+            }
+
             self.mode = mode
             tintColor = tint
+            self.isAnimationPaused = isAnimationPaused
             needsLayout = true
         }
 
@@ -99,6 +111,7 @@ struct UnifiedBars: View {
         private func configureLayers() {
             let side = min(bounds.width, bounds.height)
             guard side > 0 else { return }
+            hasConfiguredLayers = true
 
             let scale = side / UnifiedBars.box
             let dx = (bounds.width - side) / 2
@@ -164,7 +177,7 @@ struct UnifiedBars: View {
 
         private func configureAnimations(for barLayer: CAShapeLayer, column: Column) {
             barLayer.removeAllAnimations()
-            guard mode.usesLayerAnimation, !barLayer.isHidden else { return }
+            guard !isAnimationPaused, mode.usesLayerAnimation, !barLayer.isHidden else { return }
 
             switch mode {
             case .idle:

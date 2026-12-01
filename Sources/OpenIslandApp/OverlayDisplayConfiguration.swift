@@ -84,7 +84,7 @@ enum OverlayPlacementMode: String, Equatable {
     case topBar = "Top bar fallback"
 }
 
-struct OverlayPlacementDiagnostics {
+struct OverlayPlacementDiagnostics: Equatable {
     let targetScreenID: String
     let targetScreenName: String
     let selectionSummary: String
@@ -93,6 +93,20 @@ struct OverlayPlacementDiagnostics {
     let visibleFrame: NSRect
     let safeAreaInsets: NSEdgeInsets
     let overlayFrame: NSRect
+
+    static func == (lhs: OverlayPlacementDiagnostics, rhs: OverlayPlacementDiagnostics) -> Bool {
+        lhs.targetScreenID == rhs.targetScreenID
+            && lhs.targetScreenName == rhs.targetScreenName
+            && lhs.selectionSummary == rhs.selectionSummary
+            && lhs.mode == rhs.mode
+            && lhs.screenFrame == rhs.screenFrame
+            && lhs.visibleFrame == rhs.visibleFrame
+            && lhs.safeAreaInsets.top == rhs.safeAreaInsets.top
+            && lhs.safeAreaInsets.left == rhs.safeAreaInsets.left
+            && lhs.safeAreaInsets.bottom == rhs.safeAreaInsets.bottom
+            && lhs.safeAreaInsets.right == rhs.safeAreaInsets.right
+            && lhs.overlayFrame == rhs.overlayFrame
+    }
 
     var targetDescription: String {
         "\(targetScreenName) · \(selectionSummary)"

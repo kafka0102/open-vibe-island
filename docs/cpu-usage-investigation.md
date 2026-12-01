@@ -75,6 +75,7 @@
 4. **整文件读入内存 + 三重编码往返 + 全行 JSON 解析：** `loadLatestSnapshot`（`:124-139`）调用 `String(contentsOf: fileURL, encoding: .utf8)` 把整份 15–80+ MB 文件一口气读入内存（`CodexSessionTracking.swift:525-529` 注释亦记录真实 rollout 可达 80+ MB）；`contents.enumerateLines` 触发 Swift `String` 到 `NSString` 的 UTF-16 Breadcrumbs 与索引计算；随后对**每一行**（包括巨型工具输出/Diff/上下文行）都执行 `line.data(using: .utf8)`（`:219`）和 `JSONSerialization.jsonObject`（`:220`）以及 `[String: Any]` 动态桥接（`:221`），完全没有预先过滤 `"token_count"` 或从文件末尾逆向读取。
 5. **逐行创建 `ISO8601DateFormatter()`：** `CodexUsageLoader.timestamp(from:)`（`CodexUsage.swift:233`）每次命中都会实例化新的 `ISO8601DateFormatter`。
 6. **无条件触发 `@Observable` 写：** `HookInstallationCoordinator.swift:977` 直接赋值 `self.codexUsageSnapshot = snapshot`，未判断 `!=`。
+7. **运行时关闭开关无法立即停止轮询：** `AppModel.showCodexUsage.didSet`（`AppModel.swift:293-298`）此前只写 `UserDefaults`，未取消已启动的 `codexUsageMonitorTask` / 在途扫描任务，导致用户在设置中关闭“显示 Codex 用量”后，若未重启进程，后台 120s 轮询仍会继续消耗 CPU。
 
 ---
 

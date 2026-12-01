@@ -45,7 +45,9 @@ struct TerminalJumpTargetResolver {
     /// of session ID → corrected JumpTarget for sessions whose targets changed.
     func resolveJumpTargets(
         for sessions: [AgentSession],
-        activeProcesses: [ActiveProcessSnapshot]
+        activeProcesses: [ActiveProcessSnapshot],
+        ghosttyAppIsRunning: Bool? = nil,
+        terminalAppIsRunning: Bool? = nil
     ) -> [String: JumpTarget] {
         guard !sessions.isEmpty else { return [:] }
 
@@ -80,7 +82,8 @@ struct TerminalJumpTargetResolver {
         }
 
         // Ghostty: match sessions to AppleScript snapshots.
-        if !ghosttySessions.isEmpty || sessions.contains(where: { needsGhosttyProbe($0) }) {
+        if ghosttyAppIsRunning != false,
+           !ghosttySessions.isEmpty || sessions.contains(where: { needsGhosttyProbe($0) }) {
             let ghosttySnapshots = fetchGhosttySnapshots()
             if let snapshots = ghosttySnapshots {
                 let allGhosttyCandidates = sessions.filter {
@@ -97,13 +100,25 @@ struct TerminalJumpTargetResolver {
             }
         }
 
-        // WezTerm-family (Kaku / WezTerm): match sessions to CLI snapshots.
+        // WezTerm-family (Kaku / WezTerm): match sessions to CLI snapshots (cached once per app).
         if !weztermFamilySessions.isEmpty {
+            var snapshotsByBundleID: [String: [WeztermFamilySnapshot]] = [:]
             for session in weztermFamilySessions {
                 let terminalName = normalizedTerminalName(for: session.jumpTarget?.terminalApp) ?? ""
                 let bundleID = terminalName == "kaku" ? "fun.tw93.kaku" : "com.github.wez.wezterm"
-                if let cliPath = resolveWeztermFamilyCLIPath(for: bundleID),
-                   let snapshots = fetchWeztermFamilySnapshots(cliPath: cliPath, bundleIdentifier: bundleID) {
+                let snapshots: [WeztermFamilySnapshot]?
+                if let cached = snapshotsByBundleID[bundleID] {
+                    snapshots = cached
+                } else if let cliPath = resolveWeztermFamilyCLIPath(for: bundleID),
+                          let fetched = fetchWeztermFamilySnapshots(cliPath: cliPath, bundleIdentifier: bundleID) {
+                    snapshotsByBundleID[bundleID] = fetched
+                    snapshots = fetched
+                } else {
+                    snapshotsByBundleID[bundleID] = []
+                    snapshots = nil
+                }
+
+                if let snapshots {
                     let matched = matchWeztermFamilySnapshots(snapshots, to: [session])
                     for (sessionID, snapshot) in matched {
                         if let corrected = correctedWeztermFamilyJumpTarget(
@@ -117,7 +132,7 @@ struct TerminalJumpTargetResolver {
         }
 
         // Terminal.app: match sessions to AppleScript snapshots.
-        if !terminalSessions.isEmpty {
+        if terminalAppIsRunning != false, !terminalSessions.isEmpty {
             let terminalSnapshots = fetchTerminalSnapshots()
             if let snapshots = terminalSnapshots {
                 let matched = matchTerminalSnapshots(snapshots, to: terminalSessions)

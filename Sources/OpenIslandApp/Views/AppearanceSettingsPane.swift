@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import OpenIslandCore
 
@@ -13,6 +14,7 @@ struct AppearanceSettingsPane: View {
     var model: AppModel
     @State private var previewMode: UnifiedBars.Mode = .idle
     @State private var previewAutoCycle: Bool = true
+    @State private var isPreviewActive: Bool = true
 
     private static let autoCycleOrder: [UnifiedBars.Mode] = [.idle, .running, .waiting]
     private static let autoCycleInterval: TimeInterval = 2.0
@@ -38,6 +40,25 @@ struct AppearanceSettingsPane: View {
         }
         .background(Color(red: 0.055, green: 0.055, blue: 0.06))
         .navigationTitle(lang.t("settings.tab.appearance"))
+        .onAppear {
+            syncPreviewVisibility()
+        }
+        .onDisappear {
+            isPreviewActive = false
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)) { _ in
+            syncPreviewVisibility()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didChangeOcclusionStateNotification)) { _ in
+            syncPreviewVisibility()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            syncPreviewVisibility()
+        }
+    }
+
+    private func syncPreviewVisibility() {
+        isPreviewActive = NSApp.windows.contains { !($0 is NSPanel) && $0.isVisible }
     }
 
     // MARK: - Display profile
@@ -172,16 +193,15 @@ struct AppearanceSettingsPane: View {
                     .frame(width: physicalNotchW, height: pillHeight)
             }
 
-            TimelineView(.periodic(from: .now, by: 0.25)) { context in
-                IslandPreviewPill(
-                    mode: previewMode,
-                    label: previewLabel,
-                    rightSlot: previewRightContent,
-                    layout: previewLayout,
-                    physicalNotchWidth: physicalNotchW,
-                    now: context.date
-                )
-            }
+            IslandPreviewPill(
+                mode: previewMode,
+                label: previewLabel,
+                rightSlot: previewRightContent,
+                layout: previewLayout,
+                physicalNotchWidth: physicalNotchW,
+                now: .distantPast,
+                isAnimationPaused: !isPreviewActive
+            )
         }
         .frame(height: pillHeight)
         .frame(maxWidth: .infinity, alignment: .center)
@@ -209,7 +229,7 @@ struct AppearanceSettingsPane: View {
 
             Spacer(minLength: 0)
         }
-        .task(id: previewAutoCycle) {
+        .task(id: previewAutoCycle && isPreviewActive) {
             await runAutoCycle()
         }
     }
@@ -234,11 +254,11 @@ struct AppearanceSettingsPane: View {
     }
 
     private func runAutoCycle() async {
-        guard previewAutoCycle else { return }
+        guard previewAutoCycle, isPreviewActive else { return }
 
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(Int(Self.autoCycleInterval * 1_000)))
-            guard !Task.isCancelled, previewAutoCycle else { return }
+            guard !Task.isCancelled, previewAutoCycle, isPreviewActive else { return }
 
             let order = Self.autoCycleOrder
             let current = order.firstIndex(of: previewMode) ?? 0

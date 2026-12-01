@@ -120,7 +120,13 @@ final class HookInstallationCoordinator {
     private var claudeUsageMonitorTask: Task<Void, Never>?
 
     @ObservationIgnored
+    private var claudeUsageRefreshTask: Task<Void, Never>?
+
+    @ObservationIgnored
     private var codexUsageMonitorTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var codexUsageRefreshTask: Task<Void, Never>?
 
     @ObservationIgnored
     private var relativeTimestampFormatter: RelativeDateTimeFormatter {
@@ -940,12 +946,15 @@ final class HookInstallationCoordinator {
     }
 
     func refreshClaudeUsageState() {
+        guard claudeUsageRefreshTask == nil else { return }
+
         let manager = claudeStatusLineInstallationManager
-        Task { [weak self] in
+        claudeUsageRefreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.claudeUsageRefreshTask = nil }
 
             do {
-                let usageState = try await Task.detached(priority: .utility) {
+                let worker = Task.detached(priority: .utility) {
                     var status = try manager.status()
                     var repairedManagedBridge = false
                     if status.managedStatusLineNeedsRepair {
@@ -954,28 +963,53 @@ final class HookInstallationCoordinator {
                     }
                     let snapshot = try ClaudeUsageLoader.load()
                     return (status: status, snapshot: snapshot, repairedManagedBridge: repairedManagedBridge)
-                }.value
-                self.claudeStatusLineStatus = usageState.status
-                self.claudeUsageSnapshot = usageState.snapshot
+                }
+                let usageState = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard !Task.isCancelled else { return }
+
+                if self.claudeStatusLineStatus != usageState.status {
+                    self.claudeStatusLineStatus = usageState.status
+                }
+                if self.claudeUsageSnapshot != usageState.snapshot {
+                    self.claudeUsageSnapshot = usageState.snapshot
+                }
                 if usageState.repairedManagedBridge {
                     self.onStatusMessage?("Recovered the Claude usage bridge after repairing a missing managed script.")
                 }
             } catch {
+                guard !Task.isCancelled else { return }
                 self.onStatusMessage?("Failed to read Claude usage state: \(error.localizedDescription)")
             }
         }
     }
 
     func refreshCodexUsageState() {
-        Task { [weak self] in
+        guard codexUsageRefreshTask == nil else { return }
+
+        codexUsageRefreshTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            defer { self.codexUsageRefreshTask = nil }
 
             do {
-                let snapshot = try await Task.detached(priority: .utility) {
+                let worker = Task.detached(priority: .utility) {
                     try CodexUsageLoader.load()
-                }.value
-                self.codexUsageSnapshot = snapshot
+                }
+                let snapshot = try await withTaskCancellationHandler {
+                    try await worker.value
+                } onCancel: {
+                    worker.cancel()
+                }
+                guard !Task.isCancelled else { return }
+
+                if self.codexUsageSnapshot != snapshot {
+                    self.codexUsageSnapshot = snapshot
+                }
             } catch {
+                guard !Task.isCancelled else { return }
                 self.onStatusMessage?("Failed to read Codex usage state: \(error.localizedDescription)")
             }
         }
@@ -1416,6 +1450,16 @@ final class HookInstallationCoordinator {
                 self.refreshCodexUsageState()
                 try? await Task.sleep(for: .seconds(120))
             }
+        }
+    }
+
+    func stopCodexUsageMonitoring() {
+        codexUsageMonitorTask?.cancel()
+        codexUsageMonitorTask = nil
+        codexUsageRefreshTask?.cancel()
+        codexUsageRefreshTask = nil
+        if codexUsageSnapshot != nil {
+            codexUsageSnapshot = nil
         }
     }
 

@@ -490,6 +490,32 @@ struct HookInstallationCoordinatorTests {
         #expect(store.intent(for: .antigravity) == .installed)
     }
 
+    @Test
+    func stopCodexUsageMonitoringClearsSnapshot() {
+        let (store, cleanupDefaults) = makeIsolatedIntentStore()
+        defer { cleanupDefaults() }
+
+        let coordinator = HookInstallationCoordinator(intentStore: store)
+        coordinator.codexUsageSnapshot = CodexUsageSnapshot(
+            sourceFilePath: "/tmp/rollout.jsonl",
+            capturedAt: Date(timeIntervalSince1970: 1_000),
+            windows: [
+                CodexUsageWindow(
+                    key: "primary",
+                    label: "5h",
+                    usedPercentage: 25,
+                    leftPercentage: 75,
+                    windowMinutes: 300,
+                    resetsAt: nil
+                ),
+            ]
+        )
+
+        coordinator.stopCodexUsageMonitoring()
+
+        #expect(coordinator.codexUsageSnapshot == nil)
+    }
+
     private func makeAntigravityFixture() throws -> (
         manager: AntigravityHookInstallationManager,
         fakeBinary: URL,

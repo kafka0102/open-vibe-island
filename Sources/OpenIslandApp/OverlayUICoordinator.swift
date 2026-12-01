@@ -229,10 +229,13 @@ final class OverlayUICoordinator {
         overlayPanelController.setInteractive(interactive)
 
         if status == .opened, let appModel {
-            overlayPlacementDiagnostics = overlayPanelController.show(
+            let updated = overlayPanelController.show(
                 model: appModel,
                 preferredScreenID: preferredOverlayScreenID
             )
+            if updated != overlayPlacementDiagnostics {
+                overlayPlacementDiagnostics = updated
+            }
         }
 
         afterStateChange?()
@@ -300,12 +303,18 @@ final class OverlayUICoordinator {
     }
 
     func refreshOverlayPlacement() {
-        overlayPlacementDiagnostics = overlayPanelController.reposition(
+        let updated = overlayPanelController.reposition(
             preferredScreenID: preferredOverlayScreenID
         )
+        if updated != overlayPlacementDiagnostics {
+            overlayPlacementDiagnostics = updated
+        }
     }
 
     func refreshOverlayPlacementIfVisible() {
+        guard notchStatus != .closed || overlayPlacementDiagnostics == nil else {
+            return
+        }
         refreshOverlayPlacement()
     }
 

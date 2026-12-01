@@ -46,8 +46,18 @@ final class ProcessMonitoringCoordinator {
     private var sessionAttachmentMonitorTask: Task<Void, Never>?
 
     @ObservationIgnored
+    private var codexLaunchObserver: NSObjectProtocol?
+
+    @ObservationIgnored
+    private var codexTerminateObserver: NSObjectProtocol?
+
+    @ObservationIgnored
     private var wasCodexAppRunning = false
 
+    @ObservationIgnored
+    private var startupResolutionAttempts = 0
+
+    static let maxStartupResolutionAttempts = 5
     private static let startupPollInterval: TimeInterval = 2
     private static let codexAppRunningProbeInterval: TimeInterval = 2
     private static let activePollInterval: TimeInterval = 60
@@ -57,6 +67,22 @@ final class ProcessMonitoringCoordinator {
     private static let claudeDesktopStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let conductorStalenessTimeout: TimeInterval = 600  // 10 minutes
     private static let piHeartbeatTimeout: TimeInterval = 45
+
+    static func shouldEndStartupResolution(
+        isAuthoritative: Bool,
+        attempts: Int
+    ) -> Bool {
+        isAuthoritative || attempts >= maxStartupResolutionAttempts
+    }
+
+    isolated deinit {
+        if let codexLaunchObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(codexLaunchObserver)
+        }
+        if let codexTerminateObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(codexTerminateObserver)
+        }
+    }
 
     static func monitoringPollInterval(
         isResolvingInitialLiveSessions: Bool,
@@ -106,10 +132,13 @@ final class ProcessMonitoringCoordinator {
     // MARK: - Monitoring lifecycle
 
     func startMonitoringIfNeeded() {
+        startCodexAppWorkspaceObserversIfNeeded()
+
         guard sessionAttachmentMonitorTask == nil else {
             return
         }
 
+        startupResolutionAttempts = 0
         sessionAttachmentMonitorTask = Task { @MainActor [weak self] in
             guard let self else {
                 return
@@ -143,7 +172,12 @@ final class ProcessMonitoringCoordinator {
                         if shouldResolveTerminals {
                             g = probe.ghosttySnapshotAvailability()
                             t = probe.terminalSnapshotAvailability()
-                            j = resolver.resolveJumpTargets(for: liveSessions, activeProcesses: s)
+                            j = resolver.resolveJumpTargets(
+                                for: liveSessions,
+                                activeProcesses: s,
+                                ghosttyAppIsRunning: g.appIsRunning,
+                                terminalAppIsRunning: t.appIsRunning
+                            )
                         } else {
                             g = .available([], appIsRunning: false)
                             t = .available([], appIsRunning: false)
@@ -171,8 +205,7 @@ final class ProcessMonitoringCoordinator {
                     nextFullReconcileAt = Date().addingTimeInterval(pollInterval)
                     hadTrackedLiveSessions = self.state.sessions.contains(where: \.isTrackedLiveSession)
                 } else {
-                    let isCodexAppRunning = self.reconcileCodexAppRunningState()
-                    if isCodexAppRunning {
+                    if self.wasCodexAppRunning {
                         self.onCodexAppMaintenanceTick?()
                     }
                     hadTrackedLiveSessions = hasTrackedLiveSessions
@@ -185,6 +218,42 @@ final class ProcessMonitoringCoordinator {
                     hasTrackedLiveSessions: self.state.sessions.contains(where: \.isTrackedLiveSession)
                 )
                 try? await Task.sleep(for: .milliseconds(Int(wakeInterval * 1_000)))
+            }
+        }
+    }
+
+    private func startCodexAppWorkspaceObserversIfNeeded() {
+        let workspaceCenter = NSWorkspace.shared.notificationCenter
+
+        if codexLaunchObserver == nil {
+            codexLaunchObserver = workspaceCenter.addObserver(
+                forName: NSWorkspace.didLaunchApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == "com.openai.codex" else {
+                    return
+                }
+                MainActor.assumeIsolated {
+                    _ = self?.reconcileCodexAppRunningState(true)
+                }
+            }
+        }
+
+        if codexTerminateObserver == nil {
+            codexTerminateObserver = workspaceCenter.addObserver(
+                forName: NSWorkspace.didTerminateApplicationNotification,
+                object: nil,
+                queue: .main
+            ) { [weak self] notification in
+                guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      app.bundleIdentifier == "com.openai.codex" else {
+                    return
+                }
+                MainActor.assumeIsolated {
+                    _ = self?.reconcileCodexAppRunningState(Self.isCodexDesktopAppRunning())
+                }
             }
         }
     }
@@ -247,7 +316,9 @@ final class ProcessMonitoringCoordinator {
             if local != originalState {
                 state = local
             }
-            isResolvingInitialLiveSessions = false
+            if isResolvingInitialLiveSessions {
+                isResolvingInitialLiveSessions = false
+            }
             return
         }
 
@@ -313,16 +384,20 @@ final class ProcessMonitoringCoordinator {
             state = local
         }
 
-        guard anyChange else {
-            if resolutionReport.isAuthoritative {
+        if isResolvingInitialLiveSessions {
+            startupResolutionAttempts += 1
+            if Self.shouldEndStartupResolution(
+                isAuthoritative: resolutionReport.isAuthoritative,
+                attempts: startupResolutionAttempts
+            ) {
                 isResolvingInitialLiveSessions = false
             }
+        }
+
+        guard anyChange else {
             return
         }
 
-        if resolutionReport.isAuthoritative {
-            isResolvingInitialLiveSessions = false
-        }
         onSessionsReconciled?()
         onPersistenceNeeded?()
     }

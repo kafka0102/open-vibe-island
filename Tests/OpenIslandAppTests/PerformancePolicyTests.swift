@@ -92,4 +92,21 @@ struct PerformancePolicyTests {
             isActionable: true
         ) == 1.0 / 15.0)
     }
+
+    @MainActor
+    @Test
+    func startupResolutionTerminatesWhenAuthoritativeOrMaxAttemptsReached() {
+        #expect(ProcessMonitoringCoordinator.shouldEndStartupResolution(
+            isAuthoritative: true,
+            attempts: 1
+        ))
+        #expect(!ProcessMonitoringCoordinator.shouldEndStartupResolution(
+            isAuthoritative: false,
+            attempts: 1
+        ))
+        #expect(ProcessMonitoringCoordinator.shouldEndStartupResolution(
+            isAuthoritative: false,
+            attempts: ProcessMonitoringCoordinator.maxStartupResolutionAttempts
+        ))
+    }
 }

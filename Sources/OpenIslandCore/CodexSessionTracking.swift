@@ -682,11 +682,15 @@ public final class CodexRolloutDiscovery: @unchecked Sendable {
     private func extractCompleteLines(from buffer: inout Data) -> [String] {
         let newline = UInt8(ascii: "\n")
         var lines: [String] = []
-        while let newlineIndex = buffer.firstIndex(of: newline) {
-            let lineData = buffer.prefix(upTo: newlineIndex)
-            buffer.removeSubrange(...newlineIndex)
-            guard !lineData.isEmpty else { continue }
-            lines.append(String(decoding: lineData, as: UTF8.self))
+        var cursor = buffer.startIndex
+        while let newlineIndex = buffer[cursor...].firstIndex(of: newline) {
+            if cursor < newlineIndex {
+                lines.append(String(decoding: buffer[cursor..<newlineIndex], as: UTF8.self))
+            }
+            cursor = buffer.index(after: newlineIndex)
+        }
+        if cursor > buffer.startIndex {
+            buffer.removeSubrange(buffer.startIndex..<cursor)
         }
         return lines
     }
@@ -1592,7 +1596,13 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
 
     public func sync(targets: [CodexRolloutWatchTarget]) {
         queue.sync {
-            syncLocked(targets: targets)
+            syncLocked(targets: targets, pollIfUnchanged: true)
+        }
+    }
+
+    public func syncAsync(targets: [CodexRolloutWatchTarget]) {
+        queue.async { [weak self] in
+            self?.syncLocked(targets: targets, pollIfUnchanged: false)
         }
     }
 
@@ -1604,8 +1614,9 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
         }
     }
 
-    private func syncLocked(targets: [CodexRolloutWatchTarget]) {
+    private func syncLocked(targets: [CodexRolloutWatchTarget], pollIfUnchanged: Bool) {
         let targetMap = Dictionary(uniqueKeysWithValues: targets.map { ($0.sessionID, $0) })
+        var targetsChanged = false
 
         observations = observations.reduce(into: [:]) { partialResult, pair in
             guard let updatedTarget = targetMap[pair.key] else {
@@ -1615,11 +1626,13 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
             if pair.value.target == updatedTarget {
                 partialResult[pair.key] = pair.value
             } else {
+                targetsChanged = true
                 partialResult[pair.key] = makeObservation(for: updatedTarget)
             }
         }
 
         for target in targets where observations[target.sessionID] == nil {
+            targetsChanged = true
             observations[target.sessionID] = makeObservation(for: target)
         }
 
@@ -1639,7 +1652,9 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
             timer.resume()
         }
 
-        pollLocked()
+        if pollIfUnchanged || targetsChanged {
+            pollLocked()
+        }
     }
 
     private func pollLocked() {
@@ -1711,16 +1726,17 @@ public final class CodexRolloutWatcher: @unchecked Sendable {
     private func completeLines(from buffer: inout Data) -> [String] {
         let newline = UInt8(ascii: "\n")
         var lines: [String] = []
+        var cursor = buffer.startIndex
 
-        while let newlineIndex = buffer.firstIndex(of: newline) {
-            let lineData = buffer.prefix(upTo: newlineIndex)
-            buffer.removeSubrange(...newlineIndex)
-
-            guard !lineData.isEmpty else {
-                continue
+        while let newlineIndex = buffer[cursor...].firstIndex(of: newline) {
+            if cursor < newlineIndex {
+                lines.append(String(decoding: buffer[cursor..<newlineIndex], as: UTF8.self))
             }
+            cursor = buffer.index(after: newlineIndex)
+        }
 
-            lines.append(String(decoding: lineData, as: UTF8.self))
+        if cursor > buffer.startIndex {
+            buffer.removeSubrange(buffer.startIndex..<cursor)
         }
 
         return lines
@@ -1859,12 +1875,27 @@ private func codexRolloutJSONObject(for line: String) -> [String: Any]? {
     return dictionary
 }
 
+private final class CodexRolloutDateFormatterBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private let formatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
+    func parse(_ string: String) -> Date? {
+        lock.withLock {
+            formatter.date(from: string)
+        }
+    }
+}
+
+private let codexRolloutDateFormatter = CodexRolloutDateFormatterBox()
+
 private func codexRolloutParseTimestamp(_ string: String?) -> Date? {
     guard let string else {
         return nil
     }
 
-    let formatter = ISO8601DateFormatter()
-    formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-    return formatter.date(from: string)
+    return codexRolloutDateFormatter.parse(string)
 }

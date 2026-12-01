@@ -187,6 +187,190 @@ struct CodexUsageTests {
 
         #expect(snapshot?.windows.map(\.label) == ["1h 30m", "1d 1h"])
     }
+
+    @Test
+    func codexUsageLoaderReadsLargeRolloutTailAcrossChunkBoundaries() throws {
+        CodexUsageLoader.resetCacheForTesting()
+        let rootURL = temporaryRootURL(named: "codex-usage-large-tail")
+        let rolloutURL = rootURL
+            .appendingPathComponent("2026/12/01", isDirectory: true)
+            .appendingPathComponent("rollout-large.jsonl")
+
+        defer {
+            try? FileManager.default.removeItem(at: rootURL)
+        }
+
+        var lines: [String] = []
+        lines.append(
+            rolloutLine(
+                timestamp: "2026-12-01T01:00:00.000Z",
+                type: "event_msg",
+                payload: [
+                    "type": "token_count",
+                    "rate_limits": [
+                        "limit_id": "codex",
+                        "primary": [
+                            "used_percent": 11.0,
+                            "window_minutes": 300,
+                            "resets_at": 1_775_158_295,
+                        ],
+                    ],
+                ]
+            )
+        )
+
+        let padding = String(repeating: "x", count: 4_096)
+        for index in 0..<70 {
+            lines.append(
+                rolloutLine(
+                    timestamp: "2026-12-01T01:01:00.000Z",
+                    type: "event_msg",
+                    payload: [
+                        "type": "agent_message",
+                        "message": "chunk-\(index)-\(padding)",
+                    ]
+                )
+            )
+        }
+
+        lines.append(
+            rolloutLine(
+                timestamp: "2026-12-01T01:05:00.000Z",
+                type: "event_msg",
+                payload: [
+                    "type": "token_count",
+                    "rate_limits": [
+                        "limit_id": "codex",
+                        "primary": [
+                            "used_percent": 42.0,
+                            "window_minutes": 300,
+                            "resets_at": 1_775_158_999,
+                        ],
+                    ],
+                ]
+            )
+        )
+
+        try writeRollout(lines, to: rolloutURL)
+
+        let snapshot = try CodexUsageLoader.load(fromRootURL: rootURL)
+        #expect(snapshot?.windows.first?.roundedUsedPercentage == 42)
+        #expect(snapshot?.capturedAt == isoDate("2026-12-01T01:05:00.000Z"))
+    }
+
+    @Test
+    func codexUsageLoaderRespectsCandidateLimitWhenRecentFilesHaveNullRateLimits() throws {
+        CodexUsageLoader.resetCacheForTesting()
+        let rootURL = temporaryRootURL(named: "codex-usage-null-limit")
+        let oldHasUsage = rootURL
+            .appendingPathComponent("2026/11/01", isDirectory: true)
+            .appendingPathComponent("rollout-old-usage.jsonl")
+        let newNullLimit1 = rootURL
+            .appendingPathComponent("2026/12/01", isDirectory: true)
+            .appendingPathComponent("rollout-null-1.jsonl")
+        let newNullLimit2 = rootURL
+            .appendingPathComponent("2026/12/01", isDirectory: true)
+            .appendingPathComponent("rollout-null-2.jsonl")
+
+        defer {
+            try? FileManager.default.removeItem(at: rootURL)
+        }
+
+        try writeRollout(
+            [
+                rolloutLine(
+                    timestamp: "2026-11-01T01:00:00.000Z",
+                    type: "event_msg",
+                    payload: [
+                        "type": "token_count",
+                        "rate_limits": [
+                            "primary": [
+                                "used_percent": 55.0,
+                                "window_minutes": 300,
+                            ],
+                        ],
+                    ]
+                ),
+            ],
+            to: oldHasUsage
+        )
+        let nullLine = rolloutLine(
+            timestamp: "2026-12-01T02:00:00.000Z",
+            type: "event_msg",
+            payload: [
+                "type": "token_count",
+                "rate_limits": [
+                    "limit_id": "codex",
+                    "primary": NSNull(),
+                    "secondary": NSNull(),
+                ],
+            ]
+        )
+        try writeRollout([nullLine], to: newNullLimit1)
+        try writeRollout([nullLine], to: newNullLimit2)
+
+        try setModificationDate(Date(timeIntervalSince1970: 1_000), for: oldHasUsage)
+        try setModificationDate(Date(timeIntervalSince1970: 2_000), for: newNullLimit1)
+        try setModificationDate(Date(timeIntervalSince1970: 3_000), for: newNullLimit2)
+
+        let bounded = try CodexUsageLoader.load(fromRootURL: rootURL, maxCandidateFiles: 2)
+        #expect(bounded == nil)
+
+        // Second call hits negative cache cleanly without failing.
+        let cachedMiss = try CodexUsageLoader.load(fromRootURL: rootURL, maxCandidateFiles: 2)
+        #expect(cachedMiss == nil)
+    }
+
+    @Test
+    func codexUsageLoaderInvalidatesCacheWhenFileGrows() throws {
+        CodexUsageLoader.resetCacheForTesting()
+        let rootURL = temporaryRootURL(named: "codex-usage-cache-invalidation")
+        let rolloutURL = rootURL
+            .appendingPathComponent("2026/12/01", isDirectory: true)
+            .appendingPathComponent("rollout-growing.jsonl")
+
+        defer {
+            try? FileManager.default.removeItem(at: rootURL)
+        }
+
+        let firstLine = rolloutLine(
+            timestamp: "2026-12-01T02:00:00.000Z",
+            type: "event_msg",
+            payload: [
+                "type": "token_count",
+                "rate_limits": [
+                    "primary": [
+                        "used_percent": 10.0,
+                        "window_minutes": 300,
+                    ],
+                ],
+            ]
+        )
+        try writeRollout([firstLine], to: rolloutURL)
+        try setModificationDate(Date(timeIntervalSince1970: 2_000), for: rolloutURL)
+
+        let firstSnapshot = try CodexUsageLoader.load(fromRootURL: rootURL)
+        #expect(firstSnapshot?.windows.first?.roundedUsedPercentage == 10)
+
+        let secondLine = rolloutLine(
+            timestamp: "2026-12-01T02:05:00.000Z",
+            type: "event_msg",
+            payload: [
+                "type": "token_count",
+                "rate_limits": [
+                    "primary": [
+                        "used_percent": 27.0,
+                        "window_minutes": 300,
+                    ],
+                ],
+            ]
+        )
+        try writeRollout([firstLine, secondLine], to: rolloutURL)
+        try setModificationDate(Date(timeIntervalSince1970: 2_005), for: rolloutURL)
+
+        let updatedSnapshot = try CodexUsageLoader.load(fromRootURL: rootURL)
+        #expect(updatedSnapshot?.windows.first?.roundedUsedPercentage == 27)
+    }
 }
 
 private func temporaryRootURL(named name: String) -> URL {

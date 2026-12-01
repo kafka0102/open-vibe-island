@@ -293,7 +293,8 @@ struct IslandPanelView: View {
             layout: layout,
             height: closedNotchHeight,
             physicalNotchWidth: layout == .macbook ? physicalNotchWidth : 0,
-            minWidth: 70
+            minWidth: 70,
+            isAnimationPaused: usesOpenedVisualState
         )
     }
 
@@ -1290,6 +1291,8 @@ private struct IslandSessionRow: View {
         let presence = isStaleCompleted
             ? .inactive
             : ((showsDetail && rawPresence == .inactive) ? .active : rawPresence)
+        let hasActiveTimeline = stateIndicator.timelineInterval(presence: presence, isActionable: isActionable) != nil
+            || !(session.claudeMetadata?.activeSubagents.isEmpty ?? true)
         return VStack(alignment: .leading, spacing: 0) {
             rowSummary(presence: presence, showsDetail: showsDetail)
 
@@ -1320,7 +1323,7 @@ private struct IslandSessionRow: View {
             }
         }
         .opacity(isStaleCompleted ? 0.7 : 1)
-        .modifier(ConditionalDrawingGroup(enabled: useDrawingGroup && !isActionable))
+        .modifier(ConditionalDrawingGroup(enabled: useDrawingGroup && !isActionable && !hasActiveTimeline))
         .contentShape(Rectangle())
         .animation(.easeInOut(duration: 0.15), value: isHighlighted)
         .onTapGesture(perform: handlePrimaryTap)
@@ -1982,7 +1985,7 @@ private struct IslandSessionRow: View {
             .fill(tint)
             .frame(width: 9, height: 9)
             .scaleEffect(1 + (pulse * 0.18))
-            .shadow(color: tint.opacity(presence == .inactive ? 0 : 0.36 + (pulse * 0.26)), radius: 4 + (pulse * 3))
+            .shadow(color: tint.opacity(presence == .inactive ? 0 : 0.36 + (pulse * 0.26)), radius: 5)
             .padding(.top, 6)
     }
 

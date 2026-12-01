@@ -248,12 +248,12 @@ final class OverlayPanelController {
     private func handleMouseMoved(_ screenLocation: NSPoint) {
         guard let model else { return }
 
-        let inClosedSurfaceArea = isPointInClosedSurfaceArea(screenLocation)
-
-        if model.notchStatus == .closed && inClosedSurfaceArea {
-            scheduleHoverOpen()
-        } else if model.notchStatus == .closed && !inClosedSurfaceArea {
-            cancelHoverOpen()
+        if model.notchStatus == .closed {
+            if isPointInClosedSurfaceArea(screenLocation) {
+                scheduleHoverOpen()
+            } else {
+                cancelHoverOpen()
+            }
         }
 
         let shouldTrackNotificationPointer = model.notchStatus == .opened
@@ -902,7 +902,11 @@ final class NotchEventMonitors {
             guard now - sharedLastMove >= throttleInterval else { return }
             sharedLastMove = now
             let location = NSEvent.mouseLocation
-            Task { @MainActor in mouseMoveHandler(location) }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { mouseMoveHandler(location) }
+            } else {
+                Task { @MainActor in mouseMoveHandler(location) }
+            }
         }
 
         localMoveMonitor = NSEvent.addLocalMonitorForEvents(matching: .mouseMoved) { event in
@@ -910,18 +914,30 @@ final class NotchEventMonitors {
             guard now - sharedLastMove >= throttleInterval else { return event }
             sharedLastMove = now
             let location = NSEvent.mouseLocation
-            Task { @MainActor in mouseMoveHandler(location) }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { mouseMoveHandler(location) }
+            } else {
+                Task { @MainActor in mouseMoveHandler(location) }
+            }
             return event
         }
 
         globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: .leftMouseDown) { event in
             let location = NSEvent.mouseLocation
-            Task { @MainActor in mouseDownHandler(location, false) }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { mouseDownHandler(location, false) }
+            } else {
+                Task { @MainActor in mouseDownHandler(location, false) }
+            }
         }
 
         localClickMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { event in
             let location = NSEvent.mouseLocation
-            Task { @MainActor in mouseDownHandler(location, true) }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { mouseDownHandler(location, true) }
+            } else {
+                Task { @MainActor in mouseDownHandler(location, true) }
+            }
             return event
         }
     }

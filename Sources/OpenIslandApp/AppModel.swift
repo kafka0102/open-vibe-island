@@ -294,6 +294,11 @@ final class AppModel {
         didSet {
             guard hasFinishedInit, showCodexUsage != oldValue else { return }
             UserDefaults.standard.set(showCodexUsage, forKey: Self.showCodexUsageDefaultsKey)
+            if showCodexUsage {
+                hooks.startCodexUsageMonitoringIfNeeded()
+            } else {
+                hooks.stopCodexUsageMonitoring()
+            }
         }
     }
     var completionReplyEnabled: Bool = false {
@@ -723,6 +728,9 @@ final class AppModel {
         codexAppServer.isSessionTracked = { [weak self] id in
             self?.state.session(id: id) != nil
         }
+        discovery.isCodexAppServerConnected = { [weak self] in
+            self?.codexAppServer.isConnected ?? false
+        }
 
         monitoring.syntheticClaudeSessionPrefix = Self.syntheticClaudeSessionPrefix
         monitoring.stateAccessor = { [weak self] in self?.state ?? SessionState() }
@@ -1139,10 +1147,8 @@ final class AppModel {
             hooks.refreshCursorHookStatus()
             hooks.refreshGrokHookStatus()
             hooks.refreshAntigravityHookStatus()
-            hooks.refreshClaudeUsageState()
             hooks.startClaudeUsageMonitoringIfNeeded()
             if showCodexUsage {
-                hooks.refreshCodexUsageState()
                 hooks.startCodexUsageMonitoringIfNeeded()
             }
             updateChecker.startIfNeeded()
@@ -1565,44 +1571,29 @@ final class AppModel {
             return
         }
 
-        state.apply(event)
-        reconcileIslandSurfaceAfterStateChange()
-        if ingress == .bridge {
-            monitoring.markSessionAttached(for: event)
-            monitoring.markSessionProcessAlive(for: event)
+        var nextState = state
+        nextState.apply(event)
+        if ingress == .bridge, let eventSessionID = eventSessionID(for: event) {
+            _ = nextState.reconcileAttachmentStates([eventSessionID: .attached])
+            nextState.markSingleSessionAlive(sessionID: eventSessionID)
         }
+        if nextState != state {
+            state = nextState
+        }
+
+        reconcileIslandSurfaceAfterStateChange()
         synchronizeSelection()
-        discovery.refreshCodexRolloutTracking()
+
+        let tool = affectedTool(for: event)
+        if tool == .codex || tool == nil {
+            discovery.refreshCodexRolloutTracking()
+        }
         refreshOverlayPlacementIfVisible()
-        discovery.scheduleCodexSessionPersistence()
-        discovery.scheduleClaudeSessionPersistence()
-        discovery.scheduleOpenCodeSessionPersistence()
-        discovery.scheduleCursorSessionPersistence()
-        discovery.schedulePiSessionPersistence()
+        schedulePersistence(for: tool)
 
         // Push relevant events to the Watch/iPhone via the relay
         if let relay = watchRelay {
-            let eventSessionID: String? = {
-                switch event {
-                case let .sessionStarted(p): return p.sessionID
-                case let .activityUpdated(p): return p.sessionID
-                case let .permissionRequested(p): return p.sessionID
-                case let .questionAsked(p): return p.sessionID
-                case let .sessionCompleted(p): return p.sessionID
-                case let .jumpTargetUpdated(p): return p.sessionID
-                case let .sessionMetadataUpdated(p): return p.sessionID
-                case let .claudeSessionMetadataUpdated(p): return p.sessionID
-                case let .geminiSessionMetadataUpdated(p): return p.sessionID
-                case let .openCodeSessionMetadataUpdated(p): return p.sessionID
-                case let .cursorSessionMetadataUpdated(p): return p.sessionID
-                case let .piSessionMetadataUpdated(p): return p.sessionID
-                case let .grokSessionMetadataUpdated(p): return p.sessionID
-                case let .antigravitySessionMetadataUpdated(p): return p.sessionID
-                case let .sessionHeartbeat(p): return p.sessionID
-                case let .actionableStateResolved(p): return p.sessionID
-                }
-            }()
-            let session = eventSessionID.flatMap { state.session(id: $0) }
+            let session = eventSessionID(for: event).flatMap { state.session(id: $0) }
             relay.notifyEvent(event, session: session)
         }
 
@@ -1740,9 +1731,85 @@ final class AppModel {
             await self.hooks.repairHooksIfNeeded()
         }
 
-        // Reconcile attachments and start monitoring (requires sessions to be loaded).
-        monitoring.reconcileSessionAttachments()
+        // Start monitoring off the main actor (initial full reconcile runs immediately on tick 0).
         monitoring.startMonitoringIfNeeded()
+    }
+
+    private func eventSessionID(for event: AgentEvent) -> String? {
+        switch event {
+        case let .sessionStarted(p): p.sessionID
+        case let .activityUpdated(p): p.sessionID
+        case let .permissionRequested(p): p.sessionID
+        case let .questionAsked(p): p.sessionID
+        case let .sessionCompleted(p): p.sessionID
+        case let .jumpTargetUpdated(p): p.sessionID
+        case let .sessionMetadataUpdated(p): p.sessionID
+        case let .claudeSessionMetadataUpdated(p): p.sessionID
+        case let .geminiSessionMetadataUpdated(p): p.sessionID
+        case let .openCodeSessionMetadataUpdated(p): p.sessionID
+        case let .cursorSessionMetadataUpdated(p): p.sessionID
+        case let .piSessionMetadataUpdated(p): p.sessionID
+        case let .grokSessionMetadataUpdated(p): p.sessionID
+        case let .antigravitySessionMetadataUpdated(p): p.sessionID
+        case let .sessionHeartbeat(p): p.sessionID
+        case let .actionableStateResolved(p): p.sessionID
+        }
+    }
+
+    private func affectedTool(for event: AgentEvent) -> AgentTool? {
+        switch event {
+        case let .sessionStarted(p):
+            return p.tool
+        case .claudeSessionMetadataUpdated:
+            return .claudeCode
+        case .geminiSessionMetadataUpdated:
+            return .geminiCLI
+        case .openCodeSessionMetadataUpdated:
+            return .openCode
+        case .cursorSessionMetadataUpdated:
+            return .cursor
+        case .piSessionMetadataUpdated:
+            return .pi
+        case .grokSessionMetadataUpdated:
+            return .grokBuild
+        case .antigravitySessionMetadataUpdated:
+            return .antigravity
+        case .activityUpdated,
+             .permissionRequested,
+             .questionAsked,
+             .sessionCompleted,
+             .jumpTargetUpdated,
+             .sessionMetadataUpdated,
+             .sessionHeartbeat,
+             .actionableStateResolved:
+            return eventSessionID(for: event).flatMap { state.session(id: $0)?.tool }
+        }
+    }
+
+    private func schedulePersistence(for tool: AgentTool?) {
+        guard let tool else {
+            discovery.scheduleCodexSessionPersistence()
+            discovery.scheduleClaudeSessionPersistence()
+            discovery.scheduleOpenCodeSessionPersistence()
+            discovery.scheduleCursorSessionPersistence()
+            discovery.schedulePiSessionPersistence()
+            return
+        }
+
+        switch tool {
+        case .codex:
+            discovery.scheduleCodexSessionPersistence()
+        case .claudeCode, .qoder, .qwenCode, .factory, .codebuddy:
+            discovery.scheduleClaudeSessionPersistence()
+        case .openCode:
+            discovery.scheduleOpenCodeSessionPersistence()
+        case .cursor:
+            discovery.scheduleCursorSessionPersistence()
+        case .pi, .ohMyPi:
+            discovery.schedulePiSessionPersistence()
+        case .geminiCLI, .kimiCLI, .grokBuild, .antigravity:
+            break
+        }
     }
 
 
