@@ -386,6 +386,8 @@ final class ProcessMonitoringCoordinator {
             payload.sessionID
         case let .grokSessionMetadataUpdated(payload):
             payload.sessionID
+        case let .antigravitySessionMetadataUpdated(payload):
+            payload.sessionID
         case let .sessionHeartbeat(payload):
             payload.sessionID
         case let .actionableStateResolved(payload):
@@ -1597,6 +1599,8 @@ final class ProcessMonitoringCoordinator {
             return "Pi \(session.id.prefix(8))"
         case .ohMyPi:
             return "Oh My Pi \(session.id.prefix(8))"
+        case .antigravity:
+            return "Antigravity \(session.id.prefix(8))"
         }
     }
 }

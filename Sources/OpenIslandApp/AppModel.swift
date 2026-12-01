@@ -1587,6 +1587,7 @@ final class AppModel {
                 case let .cursorSessionMetadataUpdated(p): return p.sessionID
                 case let .piSessionMetadataUpdated(p): return p.sessionID
                 case let .grokSessionMetadataUpdated(p): return p.sessionID
+                case let .antigravitySessionMetadataUpdated(p): return p.sessionID
                 case let .sessionHeartbeat(p): return p.sessionID
                 case let .actionableStateResolved(p): return p.sessionID
                 }
@@ -1885,6 +1886,11 @@ final class AppModel {
                 return "Grok is running \(currentTool)."
             }
             return payload.grokMetadata.lastAssistantMessage ?? "Grok session metadata updated."
+        case let .antigravitySessionMetadataUpdated(payload):
+            if let currentTool = payload.antigravityMetadata.currentTool {
+                return "Antigravity is running \(currentTool)."
+            }
+            return payload.antigravityMetadata.lastAssistantMessage ?? "Antigravity session metadata updated."
         case let .sessionHeartbeat(payload):
             return "Heartbeat received for session \(payload.sessionID)."
         case let .actionableStateResolved(payload):

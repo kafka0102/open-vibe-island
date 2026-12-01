@@ -14,6 +14,7 @@ public enum AgentTool: String, CaseIterable, Codable, Sendable {
     case grokBuild
     case pi
     case ohMyPi
+    case antigravity
 
     public var displayName: String {
         switch self {
@@ -43,6 +44,8 @@ public enum AgentTool: String, CaseIterable, Codable, Sendable {
             "Pi"
         case .ohMyPi:
             "Oh My Pi"
+        case .antigravity:
+            "Antigravity"
         }
     }
 
@@ -74,6 +77,8 @@ public enum AgentTool: String, CaseIterable, Codable, Sendable {
             "PI"
         case .ohMyPi:
             "OMP"
+        case .antigravity:
+            "AGY"
         }
     }
 
@@ -92,19 +97,20 @@ public enum AgentTool: String, CaseIterable, Codable, Sendable {
     /// surface that tags an agent by color agrees.
     public var brandColorHex: String {
         switch self {
-        case .claudeCode: "#d97742"
-        case .codex:      "#4aa3df"
-        case .cursor:     "#7a5cff"
-        case .geminiCLI:  "#42e86b"
-        case .openCode:   "#ffb547"
-        case .qoder:      "#ff6b9f"
-        case .qwenCode:   "#c084fc"
-        case .factory:    "#6e9fff"
-        case .codebuddy:  "#fca5a5"
-        case .kimiCLI:    "#fde047"
-        case .grokBuild:  "#22d3ee"
-        case .pi:         "#a3e635"
-        case .ohMyPi:     "#f472b6"
+        case .claudeCode:  "#d97742"
+        case .codex:       "#4aa3df"
+        case .cursor:      "#7a5cff"
+        case .geminiCLI:   "#42e86b"
+        case .openCode:    "#ffb547"
+        case .qoder:       "#ff6b9f"
+        case .qwenCode:    "#c084fc"
+        case .factory:     "#6e9fff"
+        case .codebuddy:   "#fca5a5"
+        case .kimiCLI:     "#fde047"
+        case .grokBuild:   "#22d3ee"
+        case .pi:          "#a3e635"
+        case .ohMyPi:      "#f472b6"
+        case .antigravity: "#2dd4bf"
         }
     }
 }
@@ -393,6 +399,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
     public var cursorMetadata: CursorSessionMetadata?
     public var piMetadata: PiSessionMetadata?
     public var grokMetadata: GrokSessionMetadata?
+    public var antigravityMetadata: AntigravitySessionMetadata?
 
     /// Whether this session originates from a remote (SSH) connection.
     public var isRemote: Bool = false
@@ -449,7 +456,8 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         openCodeMetadata: OpenCodeSessionMetadata? = nil,
         cursorMetadata: CursorSessionMetadata? = nil,
         piMetadata: PiSessionMetadata? = nil,
-        grokMetadata: GrokSessionMetadata? = nil
+        grokMetadata: GrokSessionMetadata? = nil,
+        antigravityMetadata: AntigravitySessionMetadata? = nil
     ) {
         self.id = id
         self.title = title
@@ -470,6 +478,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         self.cursorMetadata = cursorMetadata
         self.piMetadata = piMetadata
         self.grokMetadata = grokMetadata
+        self.antigravityMetadata = antigravityMetadata
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -492,6 +501,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         case cursorMetadata
         case piMetadata
         case grokMetadata
+        case antigravityMetadata
     }
 
     public init(from decoder: any Decoder) throws {
@@ -515,6 +525,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         cursorMetadata = try container.decodeIfPresent(CursorSessionMetadata.self, forKey: .cursorMetadata)
         piMetadata = try container.decodeIfPresent(PiSessionMetadata.self, forKey: .piMetadata)
         grokMetadata = try container.decodeIfPresent(GrokSessionMetadata.self, forKey: .grokMetadata)
+        antigravityMetadata = try container.decodeIfPresent(AntigravitySessionMetadata.self, forKey: .antigravityMetadata)
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -538,6 +549,7 @@ public struct AgentSession: Equatable, Identifiable, Codable, Sendable {
         try container.encodeIfPresent(cursorMetadata, forKey: .cursorMetadata)
         try container.encodeIfPresent(piMetadata, forKey: .piMetadata)
         try container.encodeIfPresent(grokMetadata, forKey: .grokMetadata)
+        try container.encodeIfPresent(antigravityMetadata, forKey: .antigravityMetadata)
     }
 }
 
@@ -580,11 +592,11 @@ public extension AgentSession {
     }
 
     var currentToolName: String? {
-        grokMetadata?.currentTool ?? codexMetadata?.currentTool ?? claudeMetadata?.currentTool ?? openCodeMetadata?.currentTool ?? cursorMetadata?.currentTool ?? piMetadata?.currentTool
+        antigravityMetadata?.currentTool ?? grokMetadata?.currentTool ?? codexMetadata?.currentTool ?? claudeMetadata?.currentTool ?? openCodeMetadata?.currentTool ?? cursorMetadata?.currentTool ?? piMetadata?.currentTool
     }
 
     var lastAssistantMessageText: String? {
-        grokMetadata?.lastAssistantMessage ?? codexMetadata?.lastAssistantMessage ?? claudeMetadata?.lastAssistantMessage ?? geminiMetadata?.lastAssistantMessage ?? openCodeMetadata?.lastAssistantMessage ?? cursorMetadata?.lastAssistantMessage ?? piMetadata?.lastAssistantMessage
+        antigravityMetadata?.lastAssistantMessage ?? grokMetadata?.lastAssistantMessage ?? codexMetadata?.lastAssistantMessage ?? claudeMetadata?.lastAssistantMessage ?? geminiMetadata?.lastAssistantMessage ?? openCodeMetadata?.lastAssistantMessage ?? cursorMetadata?.lastAssistantMessage ?? piMetadata?.lastAssistantMessage
     }
 
     var completionAssistantMessageText: String? {
@@ -602,19 +614,19 @@ public extension AgentSession {
     }
 
     var trackingTranscriptPath: String? {
-        codexMetadata?.transcriptPath ?? claudeMetadata?.transcriptPath ?? geminiMetadata?.transcriptPath ?? piMetadata?.transcriptPath
+        antigravityMetadata?.transcriptPath ?? codexMetadata?.transcriptPath ?? claudeMetadata?.transcriptPath ?? geminiMetadata?.transcriptPath ?? piMetadata?.transcriptPath
     }
 
     var latestUserPromptText: String? {
-        grokMetadata?.lastUserPrompt ?? codexMetadata?.lastUserPrompt ?? claudeMetadata?.lastUserPrompt ?? geminiMetadata?.lastUserPrompt ?? openCodeMetadata?.lastUserPrompt ?? cursorMetadata?.lastUserPrompt ?? piMetadata?.lastUserPrompt
+        antigravityMetadata?.lastUserPrompt ?? grokMetadata?.lastUserPrompt ?? codexMetadata?.lastUserPrompt ?? claudeMetadata?.lastUserPrompt ?? geminiMetadata?.lastUserPrompt ?? openCodeMetadata?.lastUserPrompt ?? cursorMetadata?.lastUserPrompt ?? piMetadata?.lastUserPrompt
     }
 
     var initialUserPromptText: String? {
-        grokMetadata?.initialUserPrompt ?? codexMetadata?.initialUserPrompt ?? claudeMetadata?.initialUserPrompt ?? geminiMetadata?.initialUserPrompt ?? openCodeMetadata?.initialUserPrompt ?? cursorMetadata?.initialUserPrompt ?? piMetadata?.initialUserPrompt
+        antigravityMetadata?.initialUserPrompt ?? grokMetadata?.initialUserPrompt ?? codexMetadata?.initialUserPrompt ?? claudeMetadata?.initialUserPrompt ?? geminiMetadata?.initialUserPrompt ?? openCodeMetadata?.initialUserPrompt ?? cursorMetadata?.initialUserPrompt ?? piMetadata?.initialUserPrompt
     }
 
     var currentCommandPreviewText: String? {
-        grokMetadata?.currentToolInputPreview ?? codexMetadata?.currentCommandPreview ?? claudeMetadata?.currentToolInputPreview ?? openCodeMetadata?.currentToolInputPreview ?? cursorMetadata?.currentToolInputPreview ?? piMetadata?.currentToolInputPreview
+        antigravityMetadata?.currentToolInputPreview ?? grokMetadata?.currentToolInputPreview ?? codexMetadata?.currentCommandPreview ?? claudeMetadata?.currentToolInputPreview ?? openCodeMetadata?.currentToolInputPreview ?? cursorMetadata?.currentToolInputPreview ?? piMetadata?.currentToolInputPreview
     }
 }
 

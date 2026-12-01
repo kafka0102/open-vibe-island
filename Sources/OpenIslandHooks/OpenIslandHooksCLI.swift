@@ -19,22 +19,42 @@ struct OpenIslandHooksCLI {
         case gemini
         case kimi
         case grok
+        case antigravity
 
         var isClaudeFormat: Bool {
             switch self {
             case .claude, .qoder, .qwen, .factory, .droid, .codebuddy, .kimi:
                 return true
-            case .codex, .cursor, .gemini, .grok:
+            case .codex, .cursor, .gemini, .grok, .antigravity:
                 return false
             }
         }
     }
 
     static func main() {
+        let arguments = Array(CommandLine.arguments.dropFirst())
+        let environment = ProcessInfo.processInfo.environment
+        let declaredSource = hookSource(arguments: arguments)
+
+        if declaredSource == .antigravity {
+            let client = BridgeCommandClient(socketURL: BridgeSocketLocation.currentURL())
+            let result = AntigravityHookCLIHandler.run(
+                inputProvider: { FileHandle.standardInput.readDataToEndOfFile() },
+                environment: environment
+            ) { payload, timeout in
+                _ = try client.send(.processAntigravityHook(payload), timeout: timeout)
+            }
+            if let stderrMessage = result.stderrMessage {
+                logStderr(stderrMessage)
+            }
+            FileHandle.standardOutput.write(result.stdout)
+            return
+        }
+
         do {
             // Allow wrappers to delegate one child process away from Open Island without changing global hook installation.
             // 允许外部控制器只让当前子进程跳过 Open Island hook，不影响全局安装状态。
-            if HookSkipConfiguration.shouldSkipHooks(environment: ProcessInfo.processInfo.environment) {
+            if HookSkipConfiguration.shouldSkipHooks(environment: environment) {
                 return
             }
 
@@ -43,9 +63,6 @@ struct OpenIslandHooksCLI {
                 return
             }
 
-            let arguments = Array(CommandLine.arguments.dropFirst())
-            let environment = ProcessInfo.processInfo.environment
-            let declaredSource = hookSource(arguments: arguments)
             // Grok executes ~/.claude/settings.json hooks as-is (`--source claude`).
             // Those envelopes still decode as Claude, but the reply lives in
             // camelCase `lastAssistantMessage`, so the island would say Claude
@@ -127,6 +144,8 @@ struct OpenIslandHooksCLI {
                 if (try? client.send(.processGrokHook(payload), timeout: 40)) == nil {
                     logStderr("bridge unavailable for grok hook (\(payload.hookEventName.rawValue))")
                 }
+            case .antigravity:
+                break
             }
         } catch {
             // Hooks should fail open so the CLI continues working even if the bridge is unavailable.
