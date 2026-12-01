@@ -50,7 +50,7 @@ Open Island 驻留在 Mac 的**刘海区域**（或顶部栏），为你的 AI c
 
 ## 支持的 Agents 和终端
 
-**13 个 Agents**：Claude Code、Codex、Cursor、Gemini CLI、Grok Build、Kimi CLI、OpenCode、Pi、Oh My Pi、Qoder、Qwen Code、Factory、CodeBuddy
+**14 个 Agents**：Claude Code、Codex、Cursor、Gemini CLI、Grok Build、Antigravity (`agy`)、Kimi CLI、OpenCode、Pi、Oh My Pi、Qoder、Qwen Code、Factory、CodeBuddy
 
 **15+ 终端和 IDE**：Terminal.app、Ghostty、iTerm2、WezTerm、Zellij、tmux、cmux、Kaku、VS Code、Cursor、Windsurf、Trae、Zed、JetBrains 全家桶（IDEA、WebStorm、PyCharm、GoLand、CLion、RubyMine、PhpStorm、Rider、RustRover）
 
@@ -73,6 +73,7 @@ Open Island 驻留在 Mac 的**刘海区域**（或顶部栏），为你的 AI c
 | **Gemini CLI** | 已支持 | Hook 集成，通过 `~/.gemini/settings.json` 配置，会话追踪，fire-and-forget 事件 |
 | **Kimi CLI** | 已支持 | Hook 集成，通过 `~/.kimi/config.toml` 的 `[[hooks]]` 数组配置，会话追踪，复用 Claude payload 协议 |
 | **Grok Build** | 已支持 | Hook 集成，写入 `~/.grok/hooks/open-island.json`，会话追踪与终端跳回，fire-and-forget 事件（暂无权限拦截；camelCase payload） |
+| **Antigravity (`agy`)** | 已支持 | Hook 集成，管理 `~/.gemini/config/hooks.json` 中的 `"open-island"` 键（5 个非阻塞生命周期事件、仅 CLI 过滤、`Stop` transcript 回复提取、`lsof` UUID 进程保活） |
 | **Pi** | 已支持 | TypeScript 扩展，位于 `~/.pi/agent/extensions/open-island.ts`，会话/提示词/工具/完成事件追踪，进程检测，会话持久化，终端跳转 |
 | **Oh My Pi (OMP)** | 已支持 | TypeScript 扩展，位于 `~/.omp/agent/extensions/open-island.ts`，同等生命周期覆盖，适配 OMP 事件别名 |
 
@@ -292,6 +293,14 @@ AI coding 正在成为日常开发流程的一部分，但围绕它的控制层�
   swift run OpenIslandSetup installGrok    # 写入 ~/.grok/hooks/open-island.json
   swift run OpenIslandSetup statusGrok     # 查看受管 hooks 是否已安装
   swift run OpenIslandSetup uninstallGrok  # 移除 open-island.json 与 manifest
+  ```
+
+- **Antigravity (`agy` CLI)** — 基于 hook 的集成，非破坏性地管理 `~/.gemini/config/hooks.json` 中的顶层 `"open-island"` 键并保留其他用户顶层 hooks。注册 5 个非阻塞事件（`SessionStart`、`PreInvocation`、`PostInvocation`、`PostToolUse`（`matcher: "*"`）、`Stop`），通过 `--source antigravity` 调用（所有退出路径均 fail-open 输出 `{}`）。运行时仅接收 `agy` CLI 会话（`transcriptPath` 含 `/antigravity-cli/` 或省略/自定义路径），自动忽略桌面端与 IDE 事件；`Stop` 时从 `transcriptPath` 提取当前轮次最新助手回复，并通过 `lsof` 提取 `presence/<uuid>.lock`（回落 `conversations/<uuid>.db`）实现单标签页精确存活追踪。可在**设置 → Setup → Antigravity (agy)** 安装，或通过 CLI：
+
+  ```sh
+  swift run OpenIslandSetup installAntigravity    # 写入 ~/.gemini/config/hooks.json 的 "open-island" 条目
+  swift run OpenIslandSetup statusAntigravity     # 查看受管 hooks 状态及命令是否过期
+  swift run OpenIslandSetup uninstallAntigravity  # 移除 "open-island" 条目与 manifest，保留其他 hooks
   ```
 
 ### 终端支持

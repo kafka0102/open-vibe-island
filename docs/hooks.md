@@ -1,6 +1,6 @@
 # Hook System
 
-OpenIsland receives lifecycle events from managed hook CLIs and runtime extensions. Codex, Claude-family agents, Gemini CLI, Grok Build, and Kimi CLI invoke `OpenIslandHooks`; Pi and Oh My Pi load a TypeScript extension. Both paths forward typed payloads to the app over its Unix socket. Hook sources that support blocking can receive directives on stdout; Pi-family extensions are fire-and-forget.
+OpenIsland receives lifecycle events from managed hook CLIs and runtime extensions. Codex, Claude-family agents, Gemini CLI, Grok Build, Antigravity (`agy` CLI), and Kimi CLI invoke `OpenIslandHooks`; Pi and Oh My Pi load a TypeScript extension. Both paths forward typed payloads to the app over its Unix socket. Hook sources that support blocking can receive directives on stdout; Pi-family extensions are fire-and-forget.
 
 ## Architecture
 
@@ -349,6 +349,7 @@ Jump-back metadata (terminal app, terminal session ID, TTY) is read from the age
 | Claude Code | All other events | **45 seconds** |
 | Gemini CLI | All events | Bridge default |
 | Grok Build | All managed events | **45 seconds** |
+| Antigravity (`agy`) | All managed events | **45 seconds** (40 s bridge timeout) |
 | Pi / Oh My Pi | Heartbeat liveness | **45 seconds** |
 
 ---
@@ -412,6 +413,52 @@ Or use **Settings → Setup → Grok Build** in the app.
 
 ---
 
+## Antigravity CLI Hooks (`--source antigravity`)
+
+**Payload type**: `AntigravityHookPayload`
+**Source**: [`Sources/OpenIslandCore/AntigravityHooks.swift`](../Sources/OpenIslandCore/AntigravityHooks.swift)
+
+Google Antigravity CLI (`agy`) loads named hook entries from `~/.gemini/config/hooks.json`. Open Island manages only the top-level `"open-island"` entry and preserves all other top-level entries (for example user-authored hooks such as `"orca-status"`). Installation state is recorded in `~/.gemini/config/open-island-antigravity-hooks-install.json`, and existing `hooks.json` files are backed up before mutation.
+
+### Events (managed install)
+
+The managed installer registers 5 non-blocking lifecycle events under `"open-island"`:
+
+| Event | Schema shape | Current OpenIsland behavior |
+|---|---|---|
+| `SessionStart` | Flat handler array | Creates or updates the `.antigravity` session, title, jump target, and metadata (`transcriptPath`, `modelName`) |
+| `PreInvocation` | Flat handler array | Marks the session running, records `lastUserInput` (preserving `initialUserPrompt` across turns), and clears stale `currentTool` |
+| `PostInvocation` | Flat handler array | Activity update keeping phase `.running` |
+| `PostToolUse` | Grouped array (`matcher: "*"`) | Clears `currentTool` and records tool completion or failure summary while keeping phase `.running` |
+| `Stop` | Flat handler array | Clears active tool, transitions phase to `.completed`, extracts the latest current-turn assistant reply from `transcriptPath`, and maps `terminationReason` / `error` (`USER_CANCELED` sets `isInterrupt`) |
+
+`PreToolUse` is decoded by `AntigravityHookPayload` for forward compatibility, but is **not** registered by the managed installer so Open Island never interferes with `agy`'s permission engine.
+
+Managed status is healthy only when `"open-island"` is present, not disabled (`"enabled": false`), contains an Open Island Antigravity command (`--source antigravity`) for all 5 required events, and points at the current managed `OpenIslandHooks` binary (`managedCommandIsStale == false`).
+
+### Surface filtering, fail-open output & transcript reply reading
+
+- **CLI-only surface filter**: runtime events are accepted only for `agy` CLI (`transcriptPath` containing `/antigravity-cli/`, or omitted/custom non-Antigravity paths). Events from Antigravity 2.0 desktop (`/antigravity/`) or Antigravity IDE (`/antigravity-ide/`) are ignored cleanly without creating or mutating sessions.
+- **Fail-open stdout contract**: `OpenIslandHooks --source antigravity` always writes `{}` to stdout on every exit path (normal forwarding, filtered non-CLI surface, `OPEN_ISLAND_SKIP_HOOKS=1`, decode failure, or bridge unavailable) with a 40-second bridge client timeout.
+- **Transcript reply extraction on `Stop`**: `AntigravityTranscriptReader` scans up to the trailing 256 KB of `transcriptPath` from last line to first to extract the latest `PLANNER_RESPONSE.content`, stopping at any `USER_INPUT` boundary so prior turns never leak into an interrupted or failed turn. When missing or empty, summaries fall back to `terminationReason` / `error`.
+
+### Process liveness notes
+
+- `ActiveAgentProcessDiscovery` matches TTY-attached `agy` CLI processes and extracts the conversation UUID from `lsof -Fn`, preferring `/.gemini/antigravity-cli/presence/<uuid>.lock` and falling back to `/.gemini/antigravity-cli/conversations/<uuid>.db` (lowercased).
+- `ProcessMonitoringCoordinator` reconciles `.antigravity` sessions by exact `sessionID` first so closing one `agy` tab in a shared workspace evicts only that session; when `lsof` cannot recover a UUID (`sessionID == nil`), it falls back to unique TTY/CWD matching (with CWD conflict rejection) and conservative keep-alive only for ambiguous `sessionID == nil` processes. Ended sessions are never kept alive.
+
+### Install / uninstall
+
+```bash
+swift run OpenIslandSetup installAntigravity
+swift run OpenIslandSetup statusAntigravity
+swift run OpenIslandSetup uninstallAntigravity
+```
+
+Optional `--antigravity-dir /path/to/config` and `--hooks-binary /path/to/OpenIslandHooks` flags override the default `~/.gemini/config` directory and binary path. You can also manage Antigravity hooks from **Settings → Setup → Antigravity (agy)** in the app.
+
+---
+
 ## Terminal Auto-detection
 
 The hook process infers the terminal type from environment variables at runtime:
@@ -439,6 +486,9 @@ For iTerm, Terminal, and Ghostty the process additionally runs an AppleScript qu
 | [`Sources/OpenIslandCore/GeminiHooks.swift`](../Sources/OpenIslandCore/GeminiHooks.swift) | Gemini CLI payload model, terminal detection, metadata helpers |
 | [`Sources/OpenIslandCore/GrokHooks.swift`](../Sources/OpenIslandCore/GrokHooks.swift) | Grok Build payload model, terminal detection, lifecycle summaries |
 | [`Sources/OpenIslandCore/GrokHookInstaller.swift`](../Sources/OpenIslandCore/GrokHookInstaller.swift) | Writes `~/.grok/hooks/open-island.json` |
+| [`Sources/OpenIslandCore/AntigravityHooks.swift`](../Sources/OpenIslandCore/AntigravityHooks.swift) | Antigravity (`agy`) payload model, CLI surface filter, transcript reply reader, output encoder |
+| [`Sources/OpenIslandCore/AntigravityHookInstaller.swift`](../Sources/OpenIslandCore/AntigravityHookInstaller.swift) | Non-destructively manages the `"open-island"` key in `~/.gemini/config/hooks.json` |
+| [`Sources/OpenIslandCore/AntigravityHookInstallationManager.swift`](../Sources/OpenIslandCore/AntigravityHookInstallationManager.swift) | Manages backups, manifest, and stale-command checks for Antigravity hooks |
 | [`Sources/OpenIslandCore/PiHooks.swift`](../Sources/OpenIslandCore/PiHooks.swift) | Pi/OMP payload model and session metadata helpers |
 | [`Sources/OpenIslandCore/PiExtensionInstallationManager.swift`](../Sources/OpenIslandCore/PiExtensionInstallationManager.swift) | Installs and removes the runtime-specific TypeScript extension |
 | [`Sources/OpenIslandCore/PiSessionRegistry.swift`](../Sources/OpenIslandCore/PiSessionRegistry.swift) | Persists recent Pi and OMP sessions |

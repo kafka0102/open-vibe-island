@@ -10,10 +10,12 @@ final class HookInstallationCoordinator {
 
     init(
         intentStore: AgentIntentStore = AgentIntentStore(),
+        antigravityHookInstallationManager: AntigravityHookInstallationManager = AntigravityHookInstallationManager(),
         piExtensionInstallationManager: PiExtensionInstallationManager = PiExtensionInstallationManager(agent: .pi),
         ohMyPiExtensionInstallationManager: PiExtensionInstallationManager = PiExtensionInstallationManager(agent: .ohMyPi)
     ) {
         self.intentStore = intentStore
+        self.antigravityHookInstallationManager = antigravityHookInstallationManager
         self.piExtensionInstallationManager = piExtensionInstallationManager
         self.ohMyPiExtensionInstallationManager = ohMyPiExtensionInstallationManager
     }
@@ -29,6 +31,7 @@ final class HookInstallationCoordinator {
     var geminiHookStatus: GeminiHookInstallationStatus?
     var kimiHookStatus: KimiHookInstallationStatus?
     var grokHookStatus: GrokHookInstallationStatus?
+    var antigravityHookStatus: AntigravityHookInstallationStatus?
     var piExtensionStatus: PiExtensionInstallationStatus?
     var ohMyPiExtensionStatus: PiExtensionInstallationStatus?
     var claudeStatusLineStatus: ClaudeStatusLineInstallationStatus?
@@ -46,6 +49,7 @@ final class HookInstallationCoordinator {
     var isGeminiHookSetupBusy = false
     var isKimiHookSetupBusy = false
     var isGrokHookSetupBusy = false
+    var isAntigravityHookSetupBusy = false
     var isPiSetupBusy = false
     var isOhMyPiSetupBusy = false
     var isClaudeUsageSetupBusy = false
@@ -99,6 +103,9 @@ final class HookInstallationCoordinator {
 
     @ObservationIgnored
     private let grokHookInstallationManager = GrokHookInstallationManager()
+
+    @ObservationIgnored
+    private let antigravityHookInstallationManager: AntigravityHookInstallationManager
     private let piExtensionInstallationManager: PiExtensionInstallationManager
 
     @ObservationIgnored
@@ -181,6 +188,11 @@ final class HookInstallationCoordinator {
     var grokHooksInstalled: Bool {
         grokHookStatus?.managedHooksPresent == true
             && grokHookStatus?.managedCommandIsStale != true
+    }
+
+    var antigravityHooksInstalled: Bool {
+        antigravityHookStatus?.managedHooksPresent == true
+            && antigravityHookStatus?.managedCommandIsStale != true
     }
 
     var piExtensionInstalled: Bool {
@@ -450,6 +462,34 @@ final class HookInstallationCoordinator {
         }
 
         return "no managed Grok hooks"
+    }
+
+    var antigravityHookStatusTitle: String {
+        if antigravityHooksInstalled {
+            return "Antigravity hooks installed"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Hook binary not found"
+        }
+
+        return "Antigravity hooks not installed"
+    }
+
+    var antigravityHookStatusSummary: String {
+        guard antigravityHookStatus != nil else {
+            return "Reading ~/.gemini/config/hooks.json."
+        }
+
+        if antigravityHooksInstalled {
+            return "managed hooks present"
+        }
+
+        if hooksBinaryURL == nil {
+            return "Build OpenIslandHooks before installing."
+        }
+
+        return "no managed Antigravity hooks"
     }
 
     var codexHookStatusTitle: String {
@@ -779,6 +819,16 @@ final class HookInstallationCoordinator {
 
             group.addTask { @MainActor [weak self] in
                 guard let self else { return }
+                do {
+                    let status = try self.antigravityHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                    self.antigravityHookStatus = status
+                } catch {
+                    self.onStatusMessage?("Failed to read Antigravity hook status: \(error.localizedDescription)")
+                }
+            }
+
+            group.addTask { @MainActor [weak self] in
+                guard let self else { return }
                 self.loadPiExtensionStatuses()
             }
         }
@@ -845,6 +895,19 @@ final class HookInstallationCoordinator {
                 self.grokHookStatus = status
             } catch {
                 self.onStatusMessage?("Failed to read Grok hook status: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    func refreshAntigravityHookStatus() {
+        Task { [weak self] in
+            guard let self else { return }
+
+            do {
+                let status = try self.antigravityHookInstallationManager.status(hooksBinaryURL: self.hooksBinaryURL)
+                self.antigravityHookStatus = status
+            } catch {
+                self.onStatusMessage?("Failed to read Antigravity hook status: \(error.localizedDescription)")
             }
         }
     }
@@ -947,6 +1010,7 @@ final class HookInstallationCoordinator {
         case .gemini: return !geminiHooksInstalled
         case .kimi: return !kimiHooksInstalled
         case .grok: return !grokHooksInstalled
+        case .antigravity: return !antigravityHooksInstalled
         case .pi: return !(piExtensionStatus?.isCurrent ?? false)
         case .ohMyPi: return !(ohMyPiExtensionStatus?.isCurrent ?? false)
         case .claudeUsageBridge: return !claudeUsageInstalled
@@ -974,6 +1038,7 @@ final class HookInstallationCoordinator {
             case .gemini: return geminiHooksInstalled
             case .kimi: return kimiHooksInstalled
             case .grok: return grokHooksInstalled
+            case .antigravity: return antigravityHooksInstalled
             case .pi: return piExtensionInstalled
             case .ohMyPi: return ohMyPiExtensionInstalled
             case .claudeUsageBridge: return claudeUsageInstalled
@@ -1200,6 +1265,23 @@ final class HookInstallationCoordinator {
 
     func uninstallGrokHooks() {
         updateGrokHooks(userMessage: "Removing Grok hooks.", intent: .uninstalled) { manager in
+            try manager.uninstall()
+        }
+    }
+
+    func installAntigravityHooks() {
+        guard let hooksBinaryURL else {
+            onStatusMessage?("Could not find a local OpenIslandHooks binary. Build the package first.")
+            return
+        }
+
+        updateAntigravityHooks(userMessage: "Installing Antigravity hooks.", intent: .installed) { manager in
+            try manager.install(hooksBinaryURL: hooksBinaryURL)
+        }
+    }
+
+    func uninstallAntigravityHooks() {
+        updateAntigravityHooks(userMessage: "Removing Antigravity hooks.", intent: .uninstalled) { manager in
             try manager.uninstall()
         }
     }
@@ -1527,6 +1609,34 @@ final class HookInstallationCoordinator {
                 }
             } catch {
                 self.onStatusMessage?("Grok hook update failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func updateAntigravityHooks(
+        userMessage: String,
+        intent: AgentHookIntent,
+        operation: @escaping (AntigravityHookInstallationManager) throws -> AntigravityHookInstallationStatus
+    ) {
+        isAntigravityHookSetupBusy = true
+        onStatusMessage?(userMessage)
+
+        Task { [weak self] in
+            guard let self else { return }
+
+            defer { self.isAntigravityHookSetupBusy = false }
+
+            do {
+                let status = try operation(self.antigravityHookInstallationManager)
+                self.antigravityHookStatus = status
+                self.intentStore.setIntent(intent, for: .antigravity)
+                if status.managedHooksPresent {
+                    self.onStatusMessage?("Antigravity hooks are installed and ready.")
+                } else {
+                    self.onStatusMessage?("Antigravity hooks are not installed.")
+                }
+            } catch {
+                self.onStatusMessage?("Antigravity hook update failed: \(error.localizedDescription)")
             }
         }
     }
