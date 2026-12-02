@@ -430,7 +430,7 @@ The managed installer registers 5 non-blocking lifecycle events under `"open-isl
 | `PreInvocation` | Flat handler array | Marks the session running, records `lastUserInput` (preserving `initialUserPrompt` across turns), and clears stale `currentTool` |
 | `PostInvocation` | Flat handler array | Activity update keeping phase `.running` |
 | `PostToolUse` | Grouped array (`matcher: "*"`) | Clears `currentTool` and records tool completion or failure summary while keeping phase `.running` |
-| `Stop` | Flat handler array | Clears active tool, transitions phase to `.completed`, extracts the latest current-turn assistant reply from `transcriptPath`, and maps `terminationReason` / `error` (`USER_CANCELED` sets `isInterrupt`) |
+| `Stop` | Flat handler array | Clears active tool and extracts the latest current-turn assistant reply from `transcriptPath`. When `fullyIdle == false` on a normal stop (`NO_TOOL_CALL` or omitted reason), keeps phase `.running` via `.activityUpdated` so intermediate yields while subagents/background tasks run do not trigger completion notifications; transitions to `.completed` once `fullyIdle` is `true` (or omitted) or on explicit/abnormal reasons (`USER_CANCELED` sets `isInterrupt`, `ERROR`, runtime limits) |
 
 `PreToolUse` is decoded by `AntigravityHookPayload` for forward compatibility, but is **not** registered by the managed installer so Open Island never interferes with `agy`'s permission engine.
 
@@ -439,6 +439,7 @@ Managed status is healthy only when `"open-island"` is present, not disabled (`"
 ### Surface filtering, fail-open output & transcript reply reading
 
 - **CLI-only surface filter**: runtime events are accepted only for `agy` CLI (`transcriptPath` containing `/antigravity-cli/`, or omitted/custom non-Antigravity paths). Events from Antigravity 2.0 desktop (`/antigravity/`) or Antigravity IDE (`/antigravity-ide/`) are ignored cleanly without creating or mutating sessions.
+- **Subagent conversation suppression**: `agy` subagent conversations (empty `lastUserInput` whose `transcriptPath` begins with a `SYSTEM_MESSAGE` `[Message] ... sender=` entry) are suppressed in `BridgeServer` (and any ghost session created before the transcript flushed is silently retired with `isInterrupt: true, isSessionEnd: true`) so subagents do not spawn duplicate top-level sessions or emit premature completion notifications.
 - **Fail-open stdout contract**: `OpenIslandHooks --source antigravity` always writes `{}` to stdout on every exit path (normal forwarding, filtered non-CLI surface, `OPEN_ISLAND_SKIP_HOOKS=1`, decode failure, or bridge unavailable) with a 40-second bridge client timeout.
 - **Transcript reply extraction on `Stop`**: `AntigravityTranscriptReader` scans up to the trailing 256 KB of `transcriptPath` from last line to first to extract the latest `PLANNER_RESPONSE.content`, stopping at any `USER_INPUT` boundary so prior turns never leak into an interrupted or failed turn. When missing or empty, summaries fall back to `terminationReason` / `error`.
 

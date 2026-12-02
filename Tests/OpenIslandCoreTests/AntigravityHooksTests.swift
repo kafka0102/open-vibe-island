@@ -384,6 +384,51 @@ struct AntigravityHooksTests {
         #expect(AntigravityTranscriptReader.latestAssistantReply(at: dir.path) == nil)
     }
 
+    @Test("AntigravityTranscriptReader.isSubagentTranscript detects subagent transcripts including >64KB line 1 and rejects others")
+    func transcriptReaderDetectsSubagentTranscripts() throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Standard subagent transcript starting with SYSTEM_MESSAGE carrying [Message] and sender=
+        let subagent = dir.appendingPathComponent("subagent.jsonl")
+        try Data(
+            [
+                #"{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T03:14:49Z sender=conv-main priority=MESSAGE_PRIORITY_HIGH content=Do work\n</SYSTEM_MESSAGE>"}"#,
+                #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"subagent done"}"#,
+            ].joined(separator: "\n").utf8
+        ).write(to: subagent)
+        #expect(AntigravityTranscriptReader.isSubagentTranscript(at: subagent.path) == true)
+
+        // Subagent transcript whose line 1 exceeds 64 KB (triggers truncated prefix fallback)
+        let hugeSubagent = dir.appendingPathComponent("huge-subagent.jsonl")
+        let hugePrompt = String(repeating: "a", count: 70 * 1024)
+        let hugeLine = #"{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"[Message] sender=conv-main content="# + hugePrompt + #""}"# + "\n"
+        try Data(hugeLine.utf8).write(to: hugeSubagent)
+        #expect(AntigravityTranscriptReader.isSubagentTranscript(at: hugeSubagent.path) == true)
+
+        // Main USER_INPUT transcript -> false
+        let mainTranscript = dir.appendingPathComponent("main.jsonl")
+        try Data(#"{"type":"USER_INPUT","content":"[Message] sender=fake"}"#.utf8).write(to: mainTranscript)
+        #expect(AntigravityTranscriptReader.isSubagentTranscript(at: mainTranscript.path) == false)
+
+        // PLANNER_RESPONSE-only transcript -> false
+        let plannerOnly = dir.appendingPathComponent("planner-only.jsonl")
+        try Data(#"{"type":"PLANNER_RESPONSE","content":"[Message] sender=fake"}"#.utf8).write(to: plannerOnly)
+        #expect(AntigravityTranscriptReader.isSubagentTranscript(at: plannerOnly.path) == false)
+
+        // SYSTEM_MESSAGE without [Message]/sender= (e.g. custom hook injectSteps) -> false
+        let customSystem = dir.appendingPathComponent("custom-system.jsonl")
+        try Data(#"{"type":"SYSTEM_MESSAGE","content":"Remember to check lint errors."}"#.utf8).write(to: customSystem)
+        #expect(AntigravityTranscriptReader.isSubagentTranscript(at: customSystem.path) == false)
+
+        // Empty, missing, and directory paths -> false
+        let empty = dir.appendingPathComponent("empty.jsonl")
+        try Data().write(to: empty)
+        #expect(AntigravityTranscriptReader.isSubagentTranscript(at: empty.path) == false)
+        #expect(AntigravityTranscriptReader.isSubagentTranscript(at: dir.appendingPathComponent("missing.jsonl").path) == false)
+        #expect(AntigravityTranscriptReader.isSubagentTranscript(at: dir.path) == false)
+    }
+
     @Test("Preserved assistant body clips at 8,000 chars and summary preview clips at 110 chars")
     func assistantReplyBodyAndSummaryClipping() throws {
         let veryLongReply = String(repeating: "x", count: 8_500)
@@ -1078,6 +1123,390 @@ struct AntigravityHooksTests {
             #expect(replyCompleted.isInterrupt == false, "reason \(reason)")
             #expect(replyCompleted.summary == "Summary for \(reason)", "reason \(reason)")
         }
+    }
+
+    @Test("Stop defers completion until fullyIdle == true and suppresses subagent hooks")
+    func bridgeStopDefersCompletionUntilFullyIdleAndSuppressesSubagent() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let mainDir = dir.appendingPathComponent(".gemini/antigravity-cli/brain/conv-main/.system_generated/logs", isDirectory: true)
+        let subDir = dir.appendingPathComponent(".gemini/antigravity-cli/brain/conv-subagent/.system_generated/logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: mainDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+
+        let mainTranscript = mainDir.appendingPathComponent("transcript_full.jsonl")
+        let subTranscript = subDir.appendingPathComponent("transcript_full.jsonl")
+
+        var mainLines = [
+            #"{"step_index":0,"source":"USER_EXPLICIT","type":"USER_INPUT","content":"Run task"}"#,
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"I started the Progress Tester subagent."}"#,
+        ]
+        try Data((mainLines.joined(separator: "\n") + "\n").utf8).write(to: mainTranscript)
+
+        let subLines = [
+            #"{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","status":"DONE","content":"The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T03:14:49Z sender=conv-main priority=MESSAGE_PRIORITY_HIGH content=Do work\n</SYSTEM_MESSAGE>"}"#,
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"subagent done"}"#,
+        ]
+        try Data((subLines.joined(separator: "\n") + "\n").utf8).write(to: subTranscript)
+
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL)
+        try server.start()
+        defer { server.stop() }
+
+        let observer = LocalBridgeClient(socketURL: socketURL)
+        let stream = try observer.connect()
+        defer { observer.disconnect() }
+        try await observer.send(.registerClient(role: .observer))
+
+        let client = BridgeCommandClient(socketURL: socketURL)
+
+        // 1. Main SessionStart & PreInvocation
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .sessionStart,
+                    sessionID: "conv-main",
+                    transcriptPath: mainTranscript.path,
+                    lastUserInput: "Run task"
+                )
+            )
+        )
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .preInvocation,
+                    sessionID: "conv-main",
+                    transcriptPath: mainTranscript.path,
+                    lastUserInput: "Run task"
+                )
+            )
+        )
+
+        // 2. Main PreToolUse & PostToolUse (invoke_subagent)
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .preToolUse,
+                    sessionID: "conv-main",
+                    transcriptPath: mainTranscript.path,
+                    lastUserInput: "Run task",
+                    toolCall: AntigravityToolCall(id: "t1", name: "invoke_subagent")
+                )
+            )
+        )
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .postToolUse,
+                    sessionID: "conv-main",
+                    transcriptPath: mainTranscript.path,
+                    lastUserInput: "Run task",
+                    toolCall: AntigravityToolCall(id: "t1", name: "invoke_subagent")
+                )
+            )
+        )
+
+        // 3. Subagent SessionStart (with empty lastUserInput decoded as nil)
+        let subSessionStartJSON = """
+        {
+          "hookEventName": "SessionStart",
+          "conversationId": "conv-subagent",
+          "cwd": "/tmp/demo-project",
+          "lastUserInput": "",
+          "transcriptPath": "\(subTranscript.path)"
+        }
+        """
+        let subStartPayload = try JSONDecoder().decode(AntigravityHookPayload.self, from: Data(subSessionStartJSON.utf8))
+        _ = try client.send(.processAntigravityHook(subStartPayload))
+
+        // 4. Main Stop #1 with fullyIdle: false (yielded after launching subagent)
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .stop,
+                    sessionID: "conv-main",
+                    transcriptPath: mainTranscript.path,
+                    lastUserInput: "Run task",
+                    terminationReason: "NO_TOOL_CALL",
+                    fullyIdle: false
+                )
+            )
+        )
+        let afterStop1 = try #require(server.sessionStateSnapshotForTests().session(id: "conv-main"))
+        #expect(afterStop1.phase == .running)
+        #expect(afterStop1.currentToolName == nil)
+        #expect(afterStop1.summary == "I started the Progress Tester subagent.")
+
+        // 5. Main wakes on subagent progress, then Stop #2 with fullyIdle: false
+        mainLines.append(#"{"step_index":2,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"[Message] sender=conv-subagent content=progress step 1"}"#)
+        mainLines.append(#"{"step_index":3,"source":"MODEL","type":"PLANNER_RESPONSE","content":"Received progress update from the subagent: progress step 1."}"#)
+        try Data((mainLines.joined(separator: "\n") + "\n").utf8).write(to: mainTranscript)
+
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .preInvocation,
+                    sessionID: "conv-main",
+                    transcriptPath: mainTranscript.path,
+                    lastUserInput: "Run task"
+                )
+            )
+        )
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .stop,
+                    sessionID: "conv-main",
+                    transcriptPath: mainTranscript.path,
+                    lastUserInput: "Run task",
+                    terminationReason: "NO_TOOL_CALL",
+                    fullyIdle: false
+                )
+            )
+        )
+        let afterStop2 = try #require(server.sessionStateSnapshotForTests().session(id: "conv-main"))
+        #expect(afterStop2.phase == .running)
+        #expect(afterStop2.summary == "Received progress update from the subagent: progress step 1.")
+
+        // 6. Subagent PreInvocation & Stop (fullyIdle: true) must be suppressed
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .preInvocation,
+                    sessionID: "conv-subagent",
+                    transcriptPath: subTranscript.path
+                )
+            )
+        )
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .stop,
+                    sessionID: "conv-subagent",
+                    transcriptPath: subTranscript.path,
+                    terminationReason: "NO_TOOL_CALL",
+                    fullyIdle: true
+                )
+            )
+        )
+        #expect(server.sessionStateSnapshotForTests().session(id: "conv-subagent") == nil)
+
+        // 7. Subagent finishes -> Main wakes and emits Stop #3 with fullyIdle: true
+        mainLines.append(#"{"step_index":4,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"Subagent conv-subagent has gone idle."}"#)
+        mainLines.append(#"{"step_index":5,"source":"MODEL","type":"PLANNER_RESPONSE","content":"ALL DONE"}"#)
+        try Data((mainLines.joined(separator: "\n") + "\n").utf8).write(to: mainTranscript)
+
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .preInvocation,
+                    sessionID: "conv-main",
+                    transcriptPath: mainTranscript.path,
+                    lastUserInput: "Run task"
+                )
+            )
+        )
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .stop,
+                    sessionID: "conv-main",
+                    transcriptPath: mainTranscript.path,
+                    lastUserInput: "Run task",
+                    terminationReason: "NO_TOOL_CALL",
+                    fullyIdle: true
+                )
+            )
+        )
+
+        let afterStop3 = try #require(server.sessionStateSnapshotForTests().session(id: "conv-main"))
+        #expect(afterStop3.phase == .completed)
+        #expect(afterStop3.summary == "ALL DONE")
+        #expect(afterStop3.completionAssistantMessageText == "ALL DONE")
+
+        var iterator = stream.makeAsyncIterator()
+        var completedEvents: [SessionCompleted] = []
+        for _ in 0..<32 {
+            guard let event = try await iterator.next() else { break }
+            if case let .sessionCompleted(completed) = event {
+                completedEvents.append(completed)
+                if completed.sessionID == "conv-main" {
+                    break
+                }
+            }
+        }
+
+        #expect(completedEvents.count == 1)
+        let finalCompleted = try #require(completedEvents.first)
+        #expect(finalCompleted.sessionID == "conv-main")
+        #expect(finalCompleted.summary == "ALL DONE")
+        #expect(finalCompleted.isInterrupt == false)
+    }
+
+    @Test("Stop with fullyIdle == false uses waiting fallback when reply absent, while USER_CANCELED and ERROR still complete")
+    func bridgeStopNonIdleFallbackAndAbnormalReasons() async throws {
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL)
+        try server.start()
+        defer { server.stop() }
+
+        let observer = LocalBridgeClient(socketURL: socketURL)
+        let stream = try observer.connect()
+        defer { observer.disconnect() }
+        try await observer.send(.registerClient(role: .observer))
+
+        let client = BridgeCommandClient(socketURL: socketURL)
+
+        // 1. Normal Stop with fullyIdle: false and no reply -> stays running with waiting fallback
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .stop,
+                    sessionID: "non-idle-wait",
+                    terminationReason: "NO_TOOL_CALL",
+                    fullyIdle: false
+                )
+            )
+        )
+        let waitSession = try #require(server.sessionStateSnapshotForTests().session(id: "non-idle-wait"))
+        #expect(waitSession.phase == .running)
+        #expect(waitSession.summary == "Antigravity is waiting on background tasks in demo-project.")
+
+        // 2. USER_CANCELED with fullyIdle: false -> completes with isInterrupt == true
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .stop,
+                    sessionID: "non-idle-cancel",
+                    terminationReason: "USER_CANCELED",
+                    fullyIdle: false
+                )
+            )
+        )
+        // 3. ERROR with fullyIdle: false -> completes with isInterrupt == false
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .stop,
+                    sessionID: "non-idle-error",
+                    terminationReason: "ERROR",
+                    error: "network failure",
+                    fullyIdle: false
+                )
+            )
+        )
+
+        var iterator = stream.makeAsyncIterator()
+        var completedByID: [String: SessionCompleted] = [:]
+        for _ in 0..<20 {
+            guard let event = try await iterator.next() else { break }
+            if case let .sessionCompleted(completed) = event {
+                completedByID[completed.sessionID] = completed
+                if completedByID["non-idle-cancel"] != nil && completedByID["non-idle-error"] != nil {
+                    break
+                }
+            }
+        }
+
+        #expect(completedByID["non-idle-wait"] == nil)
+        let cancelled = try #require(completedByID["non-idle-cancel"])
+        #expect(cancelled.isInterrupt == true)
+        let errored = try #require(completedByID["non-idle-error"])
+        #expect(errored.isInterrupt == false)
+        #expect(errored.summary == "Antigravity turn failed: network failure")
+    }
+
+    @Test("BridgeServer retires ghost subagent session created before transcript exists")
+    func bridgeRetiresGhostSubagentSessionCreatedBeforeTranscriptExists() async throws {
+        let dir = try makeTempDirectory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let subDir = dir.appendingPathComponent(".gemini/antigravity-cli/brain/conv-ghost-sub/.system_generated/logs", isDirectory: true)
+        try FileManager.default.createDirectory(at: subDir, withIntermediateDirectories: true)
+        let subTranscript = subDir.appendingPathComponent("transcript_full.jsonl")
+
+        let socketURL = BridgeSocketLocation.uniqueTestURL()
+        let server = BridgeServer(socketURL: socketURL)
+        try server.start()
+        defer { server.stop() }
+
+        let observer = LocalBridgeClient(socketURL: socketURL)
+        let stream = try observer.connect()
+        defer { observer.disconnect() }
+        try await observer.send(.registerClient(role: .observer))
+
+        let client = BridgeCommandClient(socketURL: socketURL)
+
+        // SessionStart arrives before transcript file exists on disk -> creates ghost session.
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .sessionStart,
+                    sessionID: "conv-ghost-sub",
+                    transcriptPath: subTranscript.path
+                )
+            )
+        )
+        #expect(server.sessionStateSnapshotForTests().session(id: "conv-ghost-sub") != nil)
+
+        // Now subagent transcript flushes with SYSTEM_MESSAGE [Message] sender=...
+        let subLines = [
+            #"{"step_index":0,"source":"SYSTEM","type":"SYSTEM_MESSAGE","content":"<SYSTEM_MESSAGE>\n[Message] timestamp=2026-12-02T03:14:49Z sender=conv-main priority=MESSAGE_PRIORITY_HIGH content=Do work\n</SYSTEM_MESSAGE>"}"#,
+            #"{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","content":"subagent done"}"#,
+        ]
+        try Data((subLines.joined(separator: "\n") + "\n").utf8).write(to: subTranscript)
+
+        // Next hook (PreInvocation, then Stop) detects subagent transcript and silently retires ghost session.
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .preInvocation,
+                    sessionID: "conv-ghost-sub",
+                    transcriptPath: subTranscript.path
+                )
+            )
+        )
+        let retired = try #require(server.sessionStateSnapshotForTests().session(id: "conv-ghost-sub"))
+        #expect(retired.isSessionEnded == true)
+
+        // Subsequent Stop must remain suppressed and not resurrect or un-end the session.
+        _ = try client.send(
+            .processAntigravityHook(
+                AntigravityHookPayload(
+                    cwd: "/tmp/demo-project",
+                    hookEventName: .stop,
+                    sessionID: "conv-ghost-sub",
+                    transcriptPath: subTranscript.path,
+                    terminationReason: "NO_TOOL_CALL",
+                    fullyIdle: true
+                )
+            )
+        )
+        let afterStop = try #require(server.sessionStateSnapshotForTests().session(id: "conv-ghost-sub"))
+        #expect(afterStop.isSessionEnded == true)
+
+        var iterator = stream.makeAsyncIterator()
+        let completed = try await nextCompletedEvent(for: "conv-ghost-sub", from: &iterator)
+        #expect(completed.isInterrupt == true)
+        #expect(completed.isSessionEnd == true)
     }
 
     @Test("BridgeCodec round-trips processAntigravityHook and antigravitySessionMetadataUpdated")

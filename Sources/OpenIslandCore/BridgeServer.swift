@@ -83,6 +83,7 @@ public final class BridgeServer: @unchecked Sendable {
     /// Tracks the portion of each live Claude transcript already inspected for
     /// terminal background-agent task notifications.
     private var claudeTranscriptCursors: [String: ClaudeTranscriptCursor] = [:]
+    private var suppressedAntigravitySubagentSessionIDs: Set<String> = []
     private var stateSnapshot = SessionState()
     /// Local working state: tracks sessions emitted by this server between
     /// snapshot pushes from AppModel. This is NOT a duplicate of AppModel's
@@ -1439,6 +1440,32 @@ public final class BridgeServer: @unchecked Sendable {
             return
         }
 
+        if suppressedAntigravitySubagentSessionIDs.contains(payload.sessionID) {
+            send(.response(.acknowledged), to: clientID)
+            return
+        }
+
+        let storedTranscriptPath = localState.session(id: payload.sessionID)?.antigravityMetadata?.transcriptPath
+        let resolvedTranscriptPath = payload.transcriptPath ?? storedTranscriptPath
+        if payload.isSubagentConversation(resolvedTranscriptPath: resolvedTranscriptPath) {
+            suppressedAntigravitySubagentSessionIDs.insert(payload.sessionID)
+            if let existing = localState.session(id: payload.sessionID), !existing.isSessionEnded {
+                emit(
+                    .sessionCompleted(
+                        SessionCompleted(
+                            sessionID: payload.sessionID,
+                            summary: existing.summary,
+                            timestamp: .now,
+                            isInterrupt: true,
+                            isSessionEnd: true
+                        )
+                    )
+                )
+            }
+            send(.response(.acknowledged), to: clientID)
+            return
+        }
+
         switch payload.hookEventName {
         case .sessionStart:
             emit(
@@ -1477,21 +1504,34 @@ public final class BridgeServer: @unchecked Sendable {
         case .stop:
             var payloadToResolve = payload
             if payloadToResolve.transcriptPath == nil,
-               let storedPath = localState.session(id: payload.sessionID)?.antigravityMetadata?.transcriptPath {
+               let storedPath = storedTranscriptPath {
                 payloadToResolve.transcriptPath = storedPath
             }
             let resolvedPayload = payloadToResolve.withResolvedAssistantReplyIfNeeded()
             prepareAntigravitySession(for: resolvedPayload)
-            emit(
-                .sessionCompleted(
-                    SessionCompleted(
-                        sessionID: resolvedPayload.sessionID,
-                        summary: resolvedPayload.implicitSummary,
-                        timestamp: .now,
-                        isInterrupt: resolvedPayload.isUserCancelledStop
+            if resolvedPayload.isNonIdleIntermediateStop {
+                emit(
+                    .activityUpdated(
+                        SessionActivityUpdated(
+                            sessionID: resolvedPayload.sessionID,
+                            summary: resolvedPayload.implicitSummary,
+                            phase: .running,
+                            timestamp: .now
+                        )
                     )
                 )
-            )
+            } else {
+                emit(
+                    .sessionCompleted(
+                        SessionCompleted(
+                            sessionID: resolvedPayload.sessionID,
+                            summary: resolvedPayload.implicitSummary,
+                            timestamp: .now,
+                            isInterrupt: resolvedPayload.isUserCancelledStop
+                        )
+                    )
+                )
+            }
             send(.response(.acknowledged), to: clientID)
         }
     }

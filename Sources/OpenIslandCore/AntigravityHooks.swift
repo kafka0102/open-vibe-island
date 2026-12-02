@@ -403,6 +403,67 @@ public enum AntigravityTranscriptReader {
 
         return nil
     }
+
+    public static let maxHeadBytes = 64 * 1024
+
+    /// Inspects the first non-empty JSONL line of an Antigravity transcript to
+    /// detect subagent conversations spawned via `invoke_subagent`.
+    ///
+    /// Main user conversations start with `type == "USER_INPUT"`, whereas
+    /// subagent conversations start with `type == "SYSTEM_MESSAGE"` carrying a
+    /// `[Message] ... sender=<parent-id>` header.
+    public static func isSubagentTranscript(at path: String, maxHeadBytes: Int = maxHeadBytes) -> Bool {
+        let trimmedPath = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPath.isEmpty, maxHeadBytes > 0 else {
+            return false
+        }
+
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: trimmedPath, isDirectory: &isDirectory),
+              !isDirectory.boolValue else {
+            return false
+        }
+
+        guard let handle = FileHandle(forReadingAtPath: trimmedPath) else {
+            return false
+        }
+        defer { try? handle.close() }
+
+        guard let data = try? handle.read(upToCount: maxHeadBytes), !data.isEmpty else {
+            return false
+        }
+
+        let newline = UInt8(ascii: "\n")
+        let carriageReturn = UInt8(ascii: "\r")
+        guard let start = data.firstIndex(where: { $0 != newline && $0 != carriageReturn }) else {
+            return false
+        }
+        let lineEnd = data[start...].firstIndex(of: newline) ?? data.endIndex
+        let firstLine = data[start..<lineEnd]
+
+        if let entry = try? JSONSerialization.jsonObject(with: Data(firstLine)) as? [String: Any] {
+            guard let type = entry["type"] as? String, type == "SYSTEM_MESSAGE",
+                  let content = entry["content"] as? String else {
+                return false
+            }
+            return content.contains("[Message]") && content.contains("sender=")
+        }
+
+        // If line 1 exceeded `maxHeadBytes` and got truncated before `\n`, check
+        // the decoded prefix for the subagent SYSTEM_MESSAGE signature.
+        guard data.count == maxHeadBytes else {
+            return false
+        }
+        let prefix = String(decoding: firstLine, as: UTF8.self)
+        let isSystemMessage = prefix.contains("\"type\":\"SYSTEM_MESSAGE\"")
+            || prefix.contains("\"type\": \"SYSTEM_MESSAGE\"")
+        let isUserInput = prefix.contains("\"type\":\"USER_INPUT\"")
+            || prefix.contains("\"type\": \"USER_INPUT\"")
+        return isSystemMessage
+            && !isUserInput
+            && prefix.contains("[Message]")
+            && prefix.contains("sender=")
+    }
 }
 
 public extension AntigravityHookPayload {
@@ -481,6 +542,38 @@ public extension AntigravityHookPayload {
     var isUserCancelledStop: Bool {
         guard hookEventName == .stop else { return false }
         return normalizedTerminationReason == "USER_CANCELED"
+    }
+
+    /// True when a normal `Stop` (`NO_TOOL_CALL` or omitted reason) fires while
+    /// subagents or background tasks are still running (`fullyIdle == false`).
+    ///
+    /// Explicit/abnormal stops (`USER_CANCELED`, `ERROR`, runtime limits) still
+    /// settle the turn, and omitted `fullyIdle` (`nil`) defaults to completed for
+    /// backward compatibility.
+    var isNonIdleIntermediateStop: Bool {
+        guard hookEventName == .stop, fullyIdle == false else {
+            return false
+        }
+        switch normalizedTerminationReason {
+        case nil, "NO_TOOL_CALL":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// True when this hook payload belongs to an Antigravity subagent
+    /// conversation rather than a top-level user conversation.
+    ///
+    /// Short-circuits with no disk I/O whenever `lastUserInput` is present.
+    func isSubagentConversation(resolvedTranscriptPath: String? = nil) -> Bool {
+        guard lastUserInput == nil else {
+            return false
+        }
+        guard let path = trimmedNonEmpty(resolvedTranscriptPath ?? transcriptPath) else {
+            return false
+        }
+        return AntigravityTranscriptReader.isSubagentTranscript(at: path)
     }
 
     var shouldClearCurrentTool: Bool {
@@ -631,6 +724,10 @@ public extension AntigravityHookPayload {
     private var stopSummary: String {
         switch normalizedTerminationReason {
         case nil, "NO_TOOL_CALL":
+            if isNonIdleIntermediateStop {
+                return lastAssistantMessagePreview
+                    ?? "Antigravity is waiting on background tasks in \(workspaceName)."
+            }
             return lastAssistantMessagePreview
                 ?? "Antigravity completed a turn in \(workspaceName)."
         case "USER_CANCELED":
